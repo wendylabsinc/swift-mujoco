@@ -1,4 +1,8 @@
+import Foundation
 import MuJoCoRLEnv
+import RobotKit
+import RobotKitGo2
+import RobotKitSim
 import Testing
 
 @testable import RobotKitTraining
@@ -52,4 +56,117 @@ import Testing
     let action = controller.act(observation: [Float](repeating: 0, count: 45))
     #expect(abs(action[0] - 0.5) < 1e-6)  // 4.0 * 0.125 (hip)
     #expect(abs(action[1] - 1.0) < 1e-6)  // 4.0 * 0.25 (thigh)
+}
+
+// Pins the training-path/inference-path equivalence that every other test in
+// this file (and in Go2PolicyScalingTests) is structurally unable to catch,
+// since they all stop at a pure-function or single-tick boundary: nothing
+// there can observe a *between-tick* state divergence. `RobotRuntime.tick`
+// notes the per-joint-*scaled* action into `ObservationEncoder`'s `33..<45`
+// "previous action" segment (it has no way to know that value is also used
+// as a decode input, since `Controller.act` returns a single value for
+// both purposes), while `Go2TrainingEnv.act` deliberately notes the *raw*
+// policy mean instead. Only from the second tick onward does that
+// distinction matter — both `ObservationEncoder.lastAction` and
+// `Go2PolicyController`'s own state start at zero, so a single tick can't
+// tell scaled-zero from raw-zero apart.
+//
+// This test isolates the effect precisely: the weights below wire hidden
+// unit `h` to read *only* observation index `33 + h` (the previous action's
+// `h`th element) with a nonzero bias, and action `a` to read only hidden
+// unit `a` — every other observation segment (base angular velocity,
+// gravity, commanded velocity, joint position/velocity, all real,
+// physically-varying values from a live `Go2Simulator`) is multiplied by
+// zero and so cannot influence the result. That makes each returned mean
+// action a pure, directly-invertible function of the previous tick's noted
+// action alone (`mean = tanh(1 + previousAction)`), so recovering
+// `mean = (decodedPosition - defaultPose) / actionScale` from
+// `RobotRuntime`'s decoded command and comparing it against
+// `Go2TrainingEnv`'s own same-tick `policyForward` mean is exactly a
+// comparison of "what previous-action content fed the policy" — without
+// needing new test-only API surface on `Go2PolicyController`, and without
+// needing the two independently-constructed simulators to track identical
+// physical trajectories (they don't have to, since physical state is
+// deliberately weighted to zero).
+@Test func previousActionSegmentMatchesGo2TrainingEnvAcrossTicks() throws {
+    let inputDimensions = 45
+    let hiddenDimensions = 12
+    let actionDimensions = 12
+
+    // hidden[h] reads only observation[33 + h] (previous action element h).
+    var w1 = [Float](repeating: 0, count: hiddenDimensions * inputDimensions)
+    for h in 0..<hiddenDimensions {
+        w1[h * inputDimensions + (33 + h)] = 1.0
+    }
+    let b1 = [Float](repeating: 1.0, count: hiddenDimensions)  // nonzero bias seeds a nonzero trajectory
+
+    // action[a] reads only hidden[a] — an identity map, so every joint
+    // follows the same tanh(1 + previousAction) recursion regardless of its
+    // own action scale, keeping the "expected" trajectory joint-independent.
+    var w2 = [Float](repeating: 0, count: actionDimensions * hiddenDimensions)
+    for a in 0..<actionDimensions {
+        w2[a * hiddenDimensions + a] = 1.0
+    }
+    let b2 = [Float](repeating: 0, count: actionDimensions)
+    let logStd = [Float](repeating: 0, count: actionDimensions)
+
+    let weights = PolicyWeights(
+        w1: w1, b1: b1, w2: w2, b2: b2, logStd: logStd,
+        inputDimensions: inputDimensions, hiddenDimensions: hiddenDimensions,
+        actionDimensions: actionDimensions
+    )
+
+    // Reference path: Go2TrainingEnv, run by hand the same way collectEpisode
+    // does — mean straight from policyForward, no exploration noise, exactly
+    // matching Go2PolicyController's own "no exploration noise" inference
+    // behavior.
+    let env = try Go2TrainingEnv()
+    var trainingObservation = env.reset()
+
+    // RobotRuntime path: wired exactly like go2-policy-demo/main.swift's
+    // makeRuntime(), against a real Go2Simulator built from the same fetched
+    // Menagerie model Go2TrainingEnvTests already depends on.
+    let searchDirs = [
+        FileManager.default.currentDirectoryPath + "/.cache/mujoco_menagerie",
+        NSHomeDirectory() + "/.cache/mujoco_menagerie",
+    ]
+    guard let scene = Go2SimModel.resolveScene(searchDirs: searchDirs) else {
+        Issue.record("Menagerie Go2 model not found in \(searchDirs) — fetch it per README before running this test")
+        return
+    }
+    let wrapper = try Go2SimModel.writeWrapper(besideScene: scene)
+    let sim = try Go2Simulator(modelXMLPath: wrapper)
+    sim.reset(baseHeight: Go2TrainingEnv.spawnHeight, jointPositions: Go2TrainingEnv.defaultPose)
+
+    let adapter = Go2Adapter()
+    var runtime = RobotRuntime(
+        controller: Go2PolicyController(weights: weights),
+        encoder: ObservationEncoder(defaultPose: Go2TrainingEnv.defaultPose, jointCount: Go2Adapter.jointCount),
+        decoder: ActionDecoder(defaultPose: Go2TrainingEnv.defaultPose, scale: 1.0, kp: 20, kd: 0.5),
+        commandedVelocity: (0, 0, 0)
+    )
+
+    for tick in 0..<4 {
+        let (trainingMean, _) = policyForward(weights, observation: trainingObservation.asArray)
+        trainingObservation = env.act(trainingMean)
+
+        let robotObservation = adapter.observation(
+            from: sim.lowState(), stamp: RobotTime(seconds: sim.time))
+        let command = runtime.tick(observation: robotObservation)
+        let lowCmd = adapter.lowCmd(from: command)
+        for _ in 0..<Go2Simulator.controlDecimation {
+            sim.applyLowCmd(lowCmd)
+            sim.step()
+        }
+
+        // Recover the runtime controller's mean from the decoded command:
+        // position = defaultPose[i] + 1.0 * (actionScale[i] * mean[i]).
+        for i in 0..<actionDimensions {
+            let decodedAction = Float(command.joints[i].position - Go2TrainingEnv.defaultPose[i])
+            let runtimeMean = decodedAction / Float(Go2TrainingEnv.actionScale[i])
+            #expect(
+                abs(runtimeMean - trainingMean[i]) < 1e-4,
+                "tick \(tick) joint \(i): runtime mean \(runtimeMean) != training mean \(trainingMean[i])")
+        }
+    }
 }
