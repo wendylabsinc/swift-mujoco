@@ -99,17 +99,49 @@ let watchdog = Watchdog(timeout: watchdogTimeout, now: monotonicSeconds)
 
 let readerTask = Task {
     for await state in states {
-        await latestState.store(state)
+        // Heartbeat first, then store — so the invariant "by the time
+        // `latestState` is non-nil, the watchdog has already fired" holds by
+        // program order (this line always runs before the next), not by an
+        // unenforced assumption about MainActor job scheduling. Reversed,
+        // a scheduler that didn't happen to run these in FIFO order could
+        // let the main loop observe a fresh state with a stale
+        // `lastHeartbeat`, tripping the "stream went stale" exit path.
         watchdog.heartbeat()
+        await latestState.store(state)
     }
 }
 
 print("[go2-hardware-bringup] waiting for LowState — Ctrl-C to stop at any time.")
 
+/// Returns every joint in `pose` that isn't a finite value within
+/// `JointLimitClamp.limits`' range for its index, with why. Used only to
+/// validate the ramp's very first target — the measured starting pose —
+/// before it's ever trusted, since `JointLimitClamp.clamp` deliberately
+/// pulls out-of-range values back into range rather than flag them, which
+/// would otherwise let a garbage first reading (wrong topic, partial init,
+/// an all-zero `motorState`) be silently accepted as the ramp's origin.
+func invalidStartPoseJoints(_ pose: [Double]) -> [(index: Int, position: Double, reason: String)] {
+    zip(pose, JointLimitClamp.limits).enumerated().compactMap { index, pair in
+        let (position, limit) = pair
+        guard position.isFinite else { return (index, position, "not finite") }
+        guard position >= limit.min && position <= limit.max else {
+            return (index, position, "outside [\(limit.min), \(limit.max)]")
+        }
+        return nil
+    }
+}
+
 var ramp: SoftStartRamp?
-var rampStart: Double = 0
+// `nil` until the first *successful* publish — see below for why this is
+// deliberately not set at the moment the first state is received.
+var rampStart: Double?
 let connectStart = monotonicSeconds()
-var didLogPublishFailure = false
+var consecutivePublishFailures = 0
+// ~0.5s at 50Hz: long enough to absorb a transient publish hiccup without
+// bailing, short enough that an operator watching a robot that never moves
+// isn't left staring at a terminal that looks healthy but has actually
+// given up.
+let maxConsecutivePublishFailures = 25
 
 while !stopFlag.isSet() {
     guard let state = await latestState.current() else {
@@ -149,16 +181,29 @@ while !stopFlag.isSet() {
         activeRamp = existing
     } else {
         let startPose = observation.joints.map(\.position)
+        let invalidJoints = invalidStartPoseJoints(startPose)
+        guard invalidJoints.isEmpty else {
+            print(
+                "[go2-hardware-bringup] measured starting pose failed validation — refusing to "
+                    + "start the ramp. No command will be sent.")
+            for joint in invalidJoints {
+                print("  joint \(joint.index): \(joint.position) (\(joint.reason))")
+            }
+            break
+        }
         print("[go2-hardware-bringup] starting pose: \(startPose)")
         activeRamp = SoftStartRamp(
             startPose: startPose, targetPose: Go2JointMap.defaultStandPose, rampDuration: rampDuration,
             startKp: startKp, targetKp: targetKp, kd: kd)
         ramp = activeRamp
-        rampStart = now
         print("[go2-hardware-bringup] ramping to stand pose over \(rampDuration)s.")
     }
 
-    let elapsed = now - rampStart
+    // `rampStart` is `nil` until the first successful publish (see below),
+    // so every tick before that publishes the ramp's t=0 command (measured
+    // start pose, `startKp`) — correct and safe to repeat while waiting for
+    // DDS discovery to match `lowcmd`'s subscriber.
+    let elapsed = rampStart.map { now - $0 } ?? 0
     let (rawPositions, kp) = activeRamp.command(elapsed: elapsed)
     let positions = JointLimitClamp.clamp(rawPositions)
     let targets = positions.map { JointTarget(position: $0, kp: kp, kd: kd) }
@@ -166,15 +211,32 @@ while !stopFlag.isSet() {
     let lowCmd = adapter.lowCmd(from: command)
     do {
         try await transport.publish(lowCmd, topic: commandTopic)
-        didLogPublishFailure = false
+        consecutivePublishFailures = 0
+        // `ROS2Transport.publish` creates its DDS publisher lazily on first
+        // call, so `lowcmd`'s discovery/matching only begins once this line
+        // has actually run once. With best-effort QoS, anything published
+        // before a subscriber has matched is simply dropped — so the ramp's
+        // elapsed-time clock must not start until we know a publish has
+        // actually gone out, or that unmatched window is silently burned
+        // off the front of the ramp.
+        if rampStart == nil {
+            rampStart = now
+            print("[go2-hardware-bringup] first publish succeeded — ramp clock started.")
+        }
     } catch {
+        consecutivePublishFailures += 1
         // Log only the first failure (or the first after a successful
         // publish) so a publish failure is distinguishable from "robot is
         // ignoring us" or "wrong topic" — without flooding the terminal at
         // 50Hz if every publish keeps failing.
-        if !didLogPublishFailure {
+        if consecutivePublishFailures == 1 {
             print("[go2-hardware-bringup] publish to \(commandTopic) failed: \(error)")
-            didLogPublishFailure = true
+        }
+        if consecutivePublishFailures >= maxConsecutivePublishFailures {
+            print(
+                "[go2-hardware-bringup] \(consecutivePublishFailures) consecutive publish "
+                    + "failures to \(commandTopic) — giving up and exiting.")
+            break
         }
     }
     try? await Task.sleep(for: .milliseconds(20))  // 50 Hz

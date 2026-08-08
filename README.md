@@ -80,6 +80,16 @@ constrains Apple platforms, and Linux is where this actually deploys.
 - `go2-locomotion-demo` — trains a Go2 locomotion policy via PPO and runs it
   live. See [Go2 locomotion demo (MLX-Swift)](#go2-locomotion-demo-mlx-swift)
   below. macOS only, same reason as `mujoco-rl-demo`.
+- `go2-observe` — a passive, read-only connectivity check against a real (or
+  loopback) Go2: subscribes to `LowState` and prints a low-rate summary.
+  Never constructs or publishes a `LowCmd`. The first step of the hardware
+  bring-up checklist — see
+  [Hardware bring-up (Go2)](#hardware-bring-up-go2) below.
+- `go2-hardware-bringup` — the actual first-motion tool for a real Go2: reads
+  the robot's measured starting pose from its first real `LowState`, then
+  soft-starts to `Go2JointMap.defaultStandPose` over a few seconds and holds.
+  Only ever run under the supervised checklist. See
+  [Hardware bring-up (Go2)](#hardware-bring-up-go2) below.
 
 ### Sensors
 
@@ -312,3 +322,22 @@ mean action every control tick, using `Go2TrainingEnv`'s training-time pose
 and per-joint action scale (via `Go2PolicyController`) rather than Phase 1's
 stand pose — so the checkpoint sees the same inputs it was trained against,
 whether driven in-process or over real DDS.
+
+## Hardware bring-up (Go2)
+
+Bringing a real Go2 up under this codebase's control for the first time is a
+supervised, step-by-step process — read and follow
+[`docs/go2-hardware-bringup-checklist.md`](docs/go2-hardware-bringup-checklist.md)
+in full before running anything against real hardware. It covers, in order: a
+physical safety check, a network check, disabling the robot's own factory
+motion controller (required — running both controllers at once defeats this
+tool's soft-start safety guarantee entirely), a zero-risk observe-only
+connectivity check (`go2-observe`), and only then the actual first motion
+(`go2-hardware-bringup`).
+
+    swift run go2-observe             # read-only; never publishes a command
+    swift run go2-hardware-bringup    # soft-starts to the stand pose and holds
+
+Both accept `--domain <id>` (default `0`) and `--topic-state <name>`
+(default `lowstate`); `go2-hardware-bringup` additionally accepts
+`--topic-command <name>` (default `lowcmd`).

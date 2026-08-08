@@ -155,10 +155,20 @@ since the last received `LowState`.
 - `Watchdog`'s stale-state detection is testable with an injected clock,
   independent of real DDS timing.
 - No integration test against real hardware — that's what the checklist's
-  manual, supervised run *is*. `go2-observe` and `go2-hardware-bringup`
-  are both also runnable against the existing `RobotKitSim.Go2Simulator`
-  loopback path (already proven safe) as a pre-hardware smoke test, so their
-  logic gets exercised before ever touching the real robot at all.
+  manual, supervised run *is*. The two binaries differ in how much of their
+  path gets a pre-hardware smoke test, though: `go2-observe` IS smoke-tested
+  against real simulated DDS traffic — it's run against `go2-demo --mode
+  loopback`, which publishes genuine `unitree_go/LowState` over DDS,
+  exercising discovery, CDR decoding, and the CRC/leg-order remap before
+  ever touching a real robot. `go2-hardware-bringup` is NOT smoke-tested
+  this way: `go2-demo --mode loopback` runs its own `controlTask`, which
+  already publishes `LowCmd` on `lowcmd` for its `StandController` —
+  pointing `go2-hardware-bringup` at it would create two controllers racing
+  to publish the same topic, not a clean test of this binary in isolation.
+  Building a dedicated simulator-only DDS peer with no competing controller
+  was out of scope for this plan. `go2-hardware-bringup`'s
+  command-publishing path is instead first exercised for real by the
+  checklist's own manual, supervised run against the robot.
 
 ## Bring-up checklist (delivered as a document, not code)
 

@@ -5,12 +5,16 @@ one succeeded — do not skip ahead.
 
 ## 1. Physical check
 
-- [ ] The robot is on a stand (feet off the ground) or in a clear, open area
-      with no people or obstacles nearby it could contact if it moved
-      unexpectedly.
+- [ ] The robot is on a stand with all four feet off the ground — required
+      for this first bring-up run (see step 6's warning: ending the run
+      drops the joints limp, which would collapse the robot if it were
+      bearing weight on the ground). Ground-standing bring-up is a later,
+      separate step, once this tool is proven.
+- [ ] No people or obstacles are near the robot that it could contact if it
+      moved unexpectedly.
 - [ ] You know where the physical means of cutting power is, and it's within
       reach for the entire duration of this checklist.
-- [ ] You will watch the robot continuously during step 4 — not the
+- [ ] You will watch the robot continuously during step 5 — not the
       terminal, the robot.
 
 ## 2. Network check
@@ -18,7 +22,20 @@ one succeeded — do not skip ahead.
 - [ ] `ping woof.local` succeeds from this machine.
 - [ ] This machine and the robot are confirmed on the same WiFi network.
 
-## 3. Observe-only connectivity check (zero risk — never publishes)
+## 3. Disable the robot's factory motion controller
+
+- [ ] The robot's own factory sport/motion service (whatever its firmware or
+      companion app calls the built-in stand-up/balance/walk controller) is
+      confirmed disabled or released, per that firmware version's actual
+      documentation. Do not proceed until this is confirmed.
+
+  This bring-up publishes `LowCmd` at low-level control (`levelFlag =
+  0xFF`). If the factory service is still running when it does, two
+  controllers are writing the same motors at once — the robot's actual
+  behavior is then decided by whichever one wins, not by this tool's
+  soft-start ramp, and the ramp's entire safety guarantee is void.
+
+## 4. Observe-only connectivity check (zero risk — never publishes)
 
 ```bash
 export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
@@ -32,16 +49,16 @@ swift run go2-observe
 - [ ] IMU orientation roughly matches the robot's actual physical attitude.
 - [ ] Foot-contact counts make sense (0/4 if on a stand with feet clear of
       anything, up to 4/4 if standing on the ground).
-- [ ] If nothing prints after a few seconds: STOP. Do not proceed to step 4.
+- [ ] If nothing prints after a few seconds: STOP. Do not proceed to step 5.
       DDS discovery isn't completing — check the domain ID
       (`--domain <id>`, default `0`) and topic names
       (`--topic-state`, default `lowstate`) against what the robot is
       actually configured to use, and the network path from step 2, before
       trying again.
 
-## 4. First real motion (the actual bring-up)
+## 5. First real motion (the actual bring-up)
 
-Only proceed here once step 3 fully checks out.
+Only proceed here once step 4 fully checks out.
 
 ```bash
 export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
@@ -56,7 +73,7 @@ swift run go2-hardware-bringup
 - [ ] The tool prints the pose it read as the starting point, then ramps to
       the stand pose over ~3 seconds, then holds.
 
-## 5. After
+## 6. After
 
 - [ ] Confirm the robot actually reached and is holding a stable stand pose.
 - [ ] Note anything unusual, even if it seemed to work — timing, sound,
