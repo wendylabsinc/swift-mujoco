@@ -52,14 +52,21 @@ constrains Apple platforms, and Linux is where this actually deploys.
 - `RobotKitTraining` — `Go2TrainingEnv`, an `Environment` conformance
   wrapping `RobotKitSim.Go2Simulator` for RL training, plus
   `Go2TrainingObservation` (the policy-input vector, built from
-  `RobotKit.ObservationEncoder`'s output). Unlike the MLX-Swift targets
-  below, it has no MLX dependency and is not gated behind
-  `MUJOCO_RL_DEMO=1` — like `RobotKitSim`, it builds and its tests are
-  registered unconditionally. Unlike `RobotKitSimTests` (which runs against
-  a small synthetic fixture with no external dependency),
-  `RobotKitTrainingTests` constructs a real `Go2TrainingEnv` and needs the
-  real Go2 Menagerie model fetched into `.cache/mujoco_menagerie` first —
-  see the fetch commands in [Sim-to-real demo (Go2)](#sim-to-real-demo-go2).
+  `RobotKit.ObservationEncoder`'s output), `Go2PolicyScaling` (the
+  observation-scale factors shared by training and inference), and
+  `Go2PolicyController` (a `RobotKit.Controller` running a trained
+  policy's mean action at inference time, used by `go2-policy-demo`).
+  `Go2PolicyController` lives here rather than in the `go2-policy-demo`
+  executable itself because this repo's demo executables have no test
+  targets of their own — putting it in a library target is what makes it
+  testable at all. Unlike the MLX-Swift targets below, it has no MLX
+  dependency and is not gated behind `MUJOCO_RL_DEMO=1` — like `RobotKitSim`,
+  it builds and its tests are registered unconditionally. Unlike
+  `RobotKitSimTests` (which runs against a small synthetic fixture with no
+  external dependency), `RobotKitTrainingTests` constructs a real
+  `Go2TrainingEnv` and needs the real Go2 Menagerie model fetched into
+  `.cache/mujoco_menagerie` first — see the fetch commands in
+  [Sim-to-real demo (Go2)](#sim-to-real-demo-go2).
 - `go2-policy-demo` — runs a trained Go2 locomotion policy (a checkpoint
   produced by `go2-locomotion-demo --learn`) through the same
   `RobotRuntime`/DDS wire path `go2-demo` proves matches real hardware, in
