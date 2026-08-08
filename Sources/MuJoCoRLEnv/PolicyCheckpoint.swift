@@ -36,7 +36,7 @@ public func saveCheckpoint(_ weights: PolicyWeights, to url: URL) throws {
         inputDimensions: weights.inputDimensions, hiddenDimensions: weights.hiddenDimensions,
         actionDimensions: weights.actionDimensions
     )
-    try JSONEncoder().encode(checkpoint).write(to: url)
+    try JSONEncoder().encode(checkpoint).write(to: url, options: .atomic)
 }
 
 public func loadCheckpoint(from url: URL) throws -> PolicyWeights {
