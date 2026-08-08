@@ -60,6 +60,12 @@ constrains Apple platforms, and Linux is where this actually deploys.
   `RobotKitTrainingTests` constructs a real `Go2TrainingEnv` and needs the
   real Go2 Menagerie model fetched into `.cache/mujoco_menagerie` first —
   see the fetch commands in [Sim-to-real demo (Go2)](#sim-to-real-demo-go2).
+- `go2-policy-demo` — runs a trained Go2 locomotion policy (a checkpoint
+  produced by `go2-locomotion-demo --learn`) through the same
+  `RobotRuntime`/DDS wire path `go2-demo` proves matches real hardware, in
+  both `--mode sim` and `--mode loopback`. Unconditional — no MLX dependency,
+  since inference only needs `MuJoCoRLEnv.policyForward`'s plain-array
+  forward pass, not the MLX-backed trainer.
 - `MLXPolicyTraining` — MLX-Swift policy/value networks and PPO training
   step shared by `mujoco-rl-demo` and `go2-locomotion-demo`. macOS only
   (MLX is Metal-backed), gated behind `MUJOCO_RL_DEMO=1` in `Package.swift`
@@ -285,3 +291,17 @@ Note the two joint orders in play: MuJoCo's Menagerie model declares legs
 FL, FR, RL, RR, while Unitree firmware indexes motors FR, FL, RR, RL.
 `RobotKit`'s canonical order is the firmware's, and `Go2JointMap` is the single
 place the two are reconciled.
+
+## Running a trained policy (go2-policy-demo)
+
+    # one-time: fetch the Go2 model (see "Sim-to-real demo (Go2)" above)
+    # one-time: train a checkpoint (see "Go2 locomotion demo" above)
+
+    swift run go2-policy-demo --checkpoint go2-policy-checkpoint.json --mode sim
+    swift run go2-policy-demo --checkpoint go2-policy-checkpoint.json --mode loopback
+
+Unlike `go2-demo`'s `StandController`, this runs the trained policy's own
+mean action every control tick, using `Go2TrainingEnv`'s training-time pose
+and per-joint action scale (via `Go2PolicyController`) rather than Phase 1's
+stand pose — so the checkpoint sees the same inputs it was trained against,
+whether driven in-process or over real DDS.
