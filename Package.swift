@@ -54,6 +54,10 @@ var targets: [Target] = [
         .product(name: "SwiftROS2", package: "swift-ros2"),
     ]),
     .testTarget(name: "RobotKitROS2Tests", dependencies: ["RobotKitROS2", "RobotKit"]),
+    .target(name: "RobotKitTraining", dependencies: ["RobotKit", "RobotKitGo2", "RobotKitSim", "MuJoCoRLEnv", "MuJoCo"]),
+    .testTarget(name: "RobotKitTrainingTests", dependencies: [
+        "RobotKitTraining", "RobotKitSim", "RobotKitGo2", "RobotKit", "MuJoCoRLEnv", "MuJoCo",
+    ]),
     .target(
         name: "WorldSimServerCore",
         dependencies: [
