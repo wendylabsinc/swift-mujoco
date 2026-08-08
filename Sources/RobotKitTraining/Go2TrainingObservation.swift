@@ -48,13 +48,8 @@ public struct Go2TrainingObservation: ObservationEncoding, Sendable {
     ) {
         precondition(
             rawEncoded.count == 45, "Go2TrainingObservation: expected 45 values, got \(rawEncoded.count)")
-        self.scaled = [45 of Float] { i in
-            switch i {
-            case 0..<3: rawEncoded[i] * 0.25  // base angular velocity
-            case 21..<33: rawEncoded[i] * 0.05  // joint velocity
-            default: rawEncoded[i]
-            }
-        }
+        let scaledArray = Go2PolicyScaling.scaleObservation(rawEncoded)
+        self.scaled = [45 of Float] { i in scaledArray[i] }
         self.baseHeight = baseHeight
         self.upright = upright
         self.baseLinearVelocity = baseLinearVelocity
