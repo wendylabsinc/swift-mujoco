@@ -114,6 +114,10 @@ var targets: [Target] = [
         name: "Go2Observe",
         dependencies: ["RobotKit", "RobotKitGo2", "RobotKitROS2"],
         path: "Sources/go2-observe"),
+    .executableTarget(
+        name: "Go2HardwareBringup",
+        dependencies: ["RobotKit", "RobotKitGo2", "RobotKitROS2"],
+        path: "Sources/go2-hardware-bringup"),
 ]
 
 var products: [Product] = [
@@ -129,6 +133,7 @@ var products: [Product] = [
     .executable(name: "go2-demo", targets: ["Go2Demo"]),
     .executable(name: "go2-policy-demo", targets: ["Go2PolicyDemo"]),
     .executable(name: "go2-observe", targets: ["Go2Observe"]),
+    .executable(name: "go2-hardware-bringup", targets: ["Go2HardwareBringup"]),
 ]
 
 var dependencies: [Package.Dependency] = [
