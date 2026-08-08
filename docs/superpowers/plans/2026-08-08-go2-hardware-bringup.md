@@ -642,13 +642,13 @@ import SwiftROS2
 // the ONLY behavior this binary has — no mode flag, no other controller.
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-var domainId: UInt32 = 0
+var domainId: Int = 0
 var stateTopic = "lowstate"
 var commandTopic = "lowcmd"
 var index = 0
 while index < arguments.count {
     switch arguments[index] {
-    case "--domain": index += 1; if index < arguments.count { domainId = UInt32(arguments[index]) ?? domainId }
+    case "--domain": index += 1; if index < arguments.count { domainId = Int(arguments[index]) ?? domainId }
     case "--topic-state": index += 1; if index < arguments.count { stateTopic = arguments[index] }
     case "--topic-command": index += 1; if index < arguments.count { commandTopic = arguments[index] }
     default: break
