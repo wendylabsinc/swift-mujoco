@@ -46,6 +46,11 @@ do {
     exit(2)
 }
 
+guard weights.inputDimensions == 45, weights.actionDimensions == 12 else {
+    print("[go2-policy-demo] checkpoint at \(checkpointPath) has \(weights.inputDimensions)→\(weights.actionDimensions) dimensions; this demo needs 45→12")
+    exit(2)
+}
+
 let searchDirs = [
     FileManager.default.currentDirectoryPath + "/.cache/mujoco_menagerie",
     NSHomeDirectory() + "/.cache/mujoco_menagerie",
