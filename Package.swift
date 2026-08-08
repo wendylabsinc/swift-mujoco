@@ -177,7 +177,7 @@ products.append(.library(name: "Go2Kit", targets: ["Go2Kit"]))
 targets.append(
     .executableTarget(
         name: "Go2LocomotionDemo",
-        dependencies: ["MuJoCoRLEnv", "MLXPolicyTraining", "Go2Kit", "RobotKit",
+        dependencies: ["MuJoCoRLEnv", "MLXPolicyTraining", "RobotKitTraining", "RobotKit",
                       "WendyMuJoCo", "MuJoCo"],
         path: "Sources/go2-locomotion-demo"
     )

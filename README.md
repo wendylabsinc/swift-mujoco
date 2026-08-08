@@ -217,8 +217,10 @@ target's tests.
 ## Go2 locomotion demo (MLX-Swift)
 
 `go2-locomotion-demo` wires `RobotKit` + `MuJoCoRLEnv` + `MLXPolicyTraining` +
-`Go2Kit` into a runnable PPO training/inference loop for a MuJoCo-simulated
-Unitree Go2 quadruped. Like `mujoco-rl-demo` above, it links
+`RobotKitTraining` into a runnable PPO training/inference loop for a
+MuJoCo-simulated Unitree Go2 quadruped, trained against the same
+`RobotKitSim.Go2Simulator` the sim-to-real demo below proves matches real
+hardware's wire protocol. Like `mujoco-rl-demo` above, it links
 `MLXPolicyTraining` (MLX-Swift, Metal-backed), so it needs `xcodebuild` for
 the same reason — a plain `swift build`/`swift run` compiles it fine but
 fails at runtime (`MLX error: Failed to load the default metallib`) because
@@ -235,7 +237,7 @@ Unlike the whole-package test command above, building just the
 all (see the WorldSim paragraph below), so there's no plugin to validate.
 
 `--learn` trains a Go2 locomotion policy via PPO (`PPOTrainer`, in
-`MLXPolicyTraining`) against `Go2Environment`, checkpointing weights to
+`MLXPolicyTraining`) against `Go2TrainingEnv`, checkpointing weights to
 `go2-policy-checkpoint.json` every 20 iterations and on exit. Without
 `--learn`, it loads that checkpoint and runs the policy live. **The
 checkpoint path is relative to the current working directory**, not to the

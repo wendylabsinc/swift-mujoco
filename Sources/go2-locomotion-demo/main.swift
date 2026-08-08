@@ -1,15 +1,15 @@
 // Sources/go2-locomotion-demo/main.swift
 //
-// Wires RobotKit + MuJoCoRLEnv + MLXPolicyTraining + Go2Kit into a runnable
-// demo: `--learn` trains a Go2 locomotion policy via PPO and checkpoints it
-// to disk; without `--learn`, it loads the checkpoint and runs the policy
-// live, streaming the sim into the Sim tab via the same
+// Wires RobotKit + MuJoCoRLEnv + MLXPolicyTraining + RobotKitTraining into a
+// runnable demo: `--learn` trains a Go2 locomotion policy via PPO and
+// checkpoints it to disk; without `--learn`, it loads the checkpoint and
+// runs the policy live, streaming the sim into the Sim tab via the same
 // WorldSimServerCore/WorldSimRecorder machinery mujoco-live-demo uses.
 import Foundation
 import MuJoCo
 import MuJoCoRLEnv
 import MLXPolicyTraining
-import Go2Kit
+import RobotKitTraining
 import RobotKit
 import WendyMuJoCo
 
@@ -22,36 +22,16 @@ let iterations = 500
 let maxStepsPerEpisode = 1000
 let checkpointURL = URL(fileURLWithPath: "go2-policy-checkpoint.json")
 
-/// Adapts `Go2Environment`'s `Go2Command`-typed action interface to the
-/// plain `[Float]` interface `collectEpisode`/`collectBatch` require (an MLX
-/// policy network's forward pass produces a flat float vector, one residual
-/// per joint — `Go2Command`'s `Double` fields exist for Go2Kit's own
-/// physical-unit clarity, not for this RL plumbing). Delegates everything
-/// else straight through to a private `Go2Environment`.
-struct Go2VectorEnvironment: Environment {
-    private var environment = Go2Environment()
-
-    mutating func reset() -> Go2Observation { environment.reset() }
-
-    mutating func act(_ action: [Float]) -> Go2Observation {
-        environment.act(Go2Command(jointPositionResiduals: action.map(Double.init)))
-    }
-
-    var isTerminated: Bool { environment.isTerminated }
-}
-
 /// Negative squared tracking error between the robot's actual base velocity
 /// (linear x/y, plus yaw rate) and the commanded `vx, vy, wz`, plus a small
-/// per-step alive bonus. `Go2Environment()`'s default velocity command is
+/// per-step alive bonus. `Go2TrainingEnv()`'s default velocity command is
 /// zero, so during training this rewards standing still and penalizes any
-/// drift — the same "stay upright" behavior Task 5's own
-/// zero-command-stays-upright test already validates, just now shaped into a
-/// scalar reward signal a policy can be trained against.
-func go2Reward(_ obs: Go2Observation) -> Float {
-    let vxError = Float(obs.baseLinearVelocity.0 - obs.velocityCommand.vx)
-    let vyError = Float(obs.baseLinearVelocity.1 - obs.velocityCommand.vy)
-    let wzError = Float(obs.baseAngularVelocity.2 - obs.velocityCommand.wz)
-    let trackingPenalty = vxError * vxError + vyError * vyError + wzError * wzError
+/// drift — the same reward shape the earlier `Go2Kit` stack's
+/// `go2Reward` used, now reading `Go2TrainingObservation`'s fields.
+func go2Reward(_ obs: Go2TrainingObservation) -> Float {
+    let vxError = Float(obs.baseLinearVelocity.0)
+    let vyError = Float(obs.baseLinearVelocity.1)
+    let trackingPenalty = vxError * vxError + vyError * vyError
     let aliveBonus: Float = 0.1
     return aliveBonus - trackingPenalty
 }
@@ -101,7 +81,7 @@ await RunModeKey.$current.withValue(learn ? .learn : .infer) {
         for iteration in 0..<iterations {
             let weights = trainer.policy.snapshot()
             let trajectories = await collectBatch(
-                makeEnvironment: { Go2VectorEnvironment() }, weights: weights, episodeCount: episodesPerBatch,
+                makeEnvironment: { try! Go2TrainingEnv() }, weights: weights, episodeCount: episodesPerBatch,
                 reward: go2Reward, maxSteps: maxStepsPerEpisode, baseSeed: UInt64(iteration) &* 1_000_003
             )
             let (policyLoss, valueLoss) = trainer.trainStep(trajectories: trajectories)
@@ -116,15 +96,14 @@ await RunModeKey.$current.withValue(learn ? .learn : .infer) {
             print("No checkpoint at \(checkpointURL.path) — run with --learn first.")
             return
         }
-        let env = Go2Environment()
+        let env = try! Go2TrainingEnv()
         var recorder = WorldSimRecorder()
         var observation = env.reset()
         var frame = 0
-        let stepNanos: UInt64 = 20_000_000   // 50 Hz, matching go2.robot.json's policy.rate_hz
+        let stepNanos: UInt64 = 20_000_000  // 50 Hz, matching Go2Simulator.controlDecimation
         while true {
             let (mean, _) = policyForward(weights, observation: observation.asArray)
-            let command = Go2Command(jointPositionResiduals: mean.map { Double($0) })
-            observation = env.act(command)
+            observation = env.act(mean)
             recorder.record(
                 model: env.mjModel, data: env.mjData,
                 title: "go2-locomotion-demo: Go2 quadruped inference", frame: frame
