@@ -61,6 +61,17 @@ swift run go2-hardware-bringup
 - [ ] Confirm the robot actually reached and is holding a stable stand pose.
 - [ ] Note anything unusual, even if it seemed to work — timing, sound,
       any joint that looked like it moved differently than the others.
+- [ ] To end a normal run, press Ctrl-C in the terminal. The tool stops
+      publishing cleanly and exits.
+- [ ] **Before you press Ctrl-C: this tool's only safe state is "no new
+      commands." Ending the run — Ctrl-C, the watchdog tripping because
+      the state stream went stale, or a loss of power — means the robot's
+      joints go limp immediately.** If the robot is bearing its own weight
+      on the ground when that happens, it will collapse. Only end the run
+      (or let it end) while the robot is on a stand with its feet clear,
+      exactly as step 1 set up. If you ever need to end the run while the
+      robot is standing on the ground under its own weight, be ready for
+      it to drop and make sure nothing and no one is under or near it.
 - [ ] Stop here. Walking, the trained PPO policy from `go2-locomotion-demo`,
       or any behavior beyond holding this stand pose is explicitly a
       separate, later step — not part of this bring-up.

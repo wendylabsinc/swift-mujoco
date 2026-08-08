@@ -35,6 +35,22 @@ let startKp = 2.0
 let targetKp = 20.0
 let kd = 0.5
 let watchdogTimeout = 0.25
+let connectDeadline = 10.0
+
+// A monotonic time source shared by the ramp's elapsed-time computation and
+// the Watchdog's staleness check, so a wall-clock step (e.g. an NTP
+// correction while joining the robot's WiFi network) can't jump `elapsed`
+// past `rampDuration` on the next tick (collapsing the soft-start ramp into
+// an instant full-gain jump) or perturb watchdog staleness detection.
+// `ContinuousClock` doesn't stop across sleep either, which is irrelevant
+// here but harmless.
+let monotonicClock = ContinuousClock()
+let monotonicClockStart = monotonicClock.now
+func monotonicSeconds() -> Double {
+    let elapsed = monotonicClock.now - monotonicClockStart
+    return Double(elapsed.components.seconds)
+        + Double(elapsed.components.attoseconds) / 1e18
+}
 
 /// Set by the SIGINT handler; checked once per main-loop tick so Ctrl-C
 /// stops publishing and exits cleanly instead of killing the process
@@ -79,7 +95,7 @@ actor LatestState {
 }
 let latestState = LatestState()
 let adapter = Go2Adapter()
-let watchdog = Watchdog(timeout: watchdogTimeout)
+let watchdog = Watchdog(timeout: watchdogTimeout, now: monotonicSeconds)
 
 let readerTask = Task {
     for await state in states {
@@ -92,18 +108,40 @@ print("[go2-hardware-bringup] waiting for LowState — Ctrl-C to stop at any tim
 
 var ramp: SoftStartRamp?
 var rampStart: Double = 0
+let connectStart = monotonicSeconds()
+var didLogPublishFailure = false
 
 while !stopFlag.isSet() {
-    if watchdog.isStale {
-        print("[go2-hardware-bringup] no LowState received in over \(watchdogTimeout)s — stopping.")
-        break
-    }
     guard let state = await latestState.current() else {
+        // No LowState has ever arrived yet. DDS discovery over real WiFi
+        // routinely takes longer than the watchdog's 250ms staleness
+        // timeout, so — unlike the post-connect phase below — we do NOT
+        // consult `watchdog.isStale` here; that would (and did) fire
+        // before discovery could possibly complete. Instead we give
+        // discovery a much more generous, separate deadline.
+        if monotonicSeconds() - connectStart > connectDeadline {
+            print(
+                "[go2-hardware-bringup] never received a LowState within \(Int(connectDeadline))s — "
+                    + "DDS discovery did not complete. Check --domain and --topic-state match the "
+                    + "robot's actual configuration.")
+            break
+        }
         try? await Task.sleep(for: .milliseconds(20))
         continue
     }
+    // Only now — after at least one LowState has actually been received —
+    // does the watchdog's staleness check apply, for detecting a stream
+    // that goes stale mid-ramp. By this point `watchdog.heartbeat()` has
+    // already fired at least once (the reader task calls it immediately
+    // after storing this very state), so `isStale` is meaningful here.
+    if watchdog.isStale {
+        print(
+            "[go2-hardware-bringup] no LowState received in over \(watchdogTimeout)s — "
+                + "stream went stale mid-run — stopping.")
+        break
+    }
 
-    let now = Date().timeIntervalSinceReferenceDate
+    let now = monotonicSeconds()
     let observation = adapter.observation(from: state, stamp: RobotTime(seconds: now))
 
     let activeRamp: SoftStartRamp
@@ -126,7 +164,19 @@ while !stopFlag.isSet() {
     let targets = positions.map { JointTarget(position: $0, kp: kp, kd: kd) }
     let command = RobotCommand(stamp: RobotTime(seconds: now), joints: targets)
     let lowCmd = adapter.lowCmd(from: command)
-    try? await transport.publish(lowCmd, topic: commandTopic)
+    do {
+        try await transport.publish(lowCmd, topic: commandTopic)
+        didLogPublishFailure = false
+    } catch {
+        // Log only the first failure (or the first after a successful
+        // publish) so a publish failure is distinguishable from "robot is
+        // ignoring us" or "wrong topic" — without flooding the terminal at
+        // 50Hz if every publish keeps failing.
+        if !didLogPublishFailure {
+            print("[go2-hardware-bringup] publish to \(commandTopic) failed: \(error)")
+            didLogPublishFailure = true
+        }
+    }
     try? await Task.sleep(for: .milliseconds(20))  // 50 Hz
 }
 
