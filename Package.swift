@@ -110,6 +110,10 @@ var targets: [Target] = [
             "RobotKit", "RobotKitGo2", "RobotKitSim", "RobotKitROS2", "RobotKitTraining", "MuJoCoRLEnv",
         ],
         path: "Sources/go2-policy-demo"),
+    .executableTarget(
+        name: "Go2Observe",
+        dependencies: ["RobotKit", "RobotKitGo2", "RobotKitROS2"],
+        path: "Sources/go2-observe"),
 ]
 
 var products: [Product] = [
@@ -124,6 +128,7 @@ var products: [Product] = [
     .library(name: "RobotKit", targets: ["RobotKit"]),
     .executable(name: "go2-demo", targets: ["Go2Demo"]),
     .executable(name: "go2-policy-demo", targets: ["Go2PolicyDemo"]),
+    .executable(name: "go2-observe", targets: ["Go2Observe"]),
 ]
 
 var dependencies: [Package.Dependency] = [
