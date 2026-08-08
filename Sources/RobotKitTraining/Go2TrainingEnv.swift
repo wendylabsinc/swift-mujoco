@@ -16,6 +16,14 @@ import RobotKitSim
 /// parallel rollout worker (see `MuJoCoRLEnv.collectBatch`) constructs its
 /// own instance via `makeEnvironment()`, never sharing one across a task
 /// boundary.
+///
+/// One thing deliberately NOT ported from `Go2Kit`: its software PD-torque
+/// clamp (uniform ±23.5 N·m across every joint). `Go2Simulator` applies no
+/// such clamp — torque is bounded only by whatever `ctrlrange` the loaded
+/// MuJoCo model declares per actuator. The real Menagerie Go2 model declares
+/// asymmetric limits (~±23.7 N·m for hip/thigh, ~±45.43 N·m for the
+/// calf/knee), so the calf joint in particular has roughly double the
+/// torque authority it had under the old uniform software clamp.
 public final class Go2TrainingEnv: Environment {
     public typealias Observation = Go2TrainingObservation
     public typealias Action = [Float]
