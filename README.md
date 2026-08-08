@@ -54,7 +54,12 @@ constrains Apple platforms, and Linux is where this actually deploys.
   `Go2TrainingObservation` (the policy-input vector, built from
   `RobotKit.ObservationEncoder`'s output). Unlike the MLX-Swift targets
   below, it has no MLX dependency and is not gated behind
-  `MUJOCO_RL_DEMO=1` — it builds and tests everywhere `RobotKitSim` does.
+  `MUJOCO_RL_DEMO=1` — like `RobotKitSim`, it builds and its tests are
+  registered unconditionally. Unlike `RobotKitSimTests` (which runs against
+  a small synthetic fixture with no external dependency),
+  `RobotKitTrainingTests` constructs a real `Go2TrainingEnv` and needs the
+  real Go2 Menagerie model fetched into `.cache/mujoco_menagerie` first —
+  see the fetch commands in [Sim-to-real demo (Go2)](#sim-to-real-demo-go2).
 - `MLXPolicyTraining` — MLX-Swift policy/value networks and PPO training
   step shared by `mujoco-rl-demo` and `go2-locomotion-demo`. macOS only
   (MLX is Metal-backed), gated behind `MUJOCO_RL_DEMO=1` in `Package.swift`
@@ -226,6 +231,12 @@ hardware's wire protocol. Like `mujoco-rl-demo` above, it links
 the same reason — a plain `swift build`/`swift run` compiles it fine but
 fails at runtime (`MLX error: Failed to load the default metallib`) because
 SwiftPM's command-line build can't compile the Metal shaders MLX needs.
+
+`Go2TrainingEnv` (used underneath by both `--learn` and inference below)
+resolves a real Go2 Menagerie model with no fetch-on-demand fallback — fetch
+it first with the one-time commands in
+[Sim-to-real demo (Go2)](#sim-to-real-demo-go2), or both commands below abort
+with a `preconditionFailure`.
 
     export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
     xcodebuild build -scheme go2-locomotion-demo -destination 'platform=macOS' -derivedDataPath .build-xcode
