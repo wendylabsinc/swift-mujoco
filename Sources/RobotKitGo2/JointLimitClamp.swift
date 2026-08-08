@@ -35,7 +35,10 @@ public enum JointLimitClamp {
             positions.count == limits.count,
             "JointLimitClamp: expected \(limits.count) positions, got \(positions.count)")
         return zip(positions, limits).map { position, limit in
-            min(max(position, limit.min), limit.max)
+            precondition(
+                position.isFinite,
+                "JointLimitClamp: commanded position is NaN or infinite — refusing to clamp it")
+            return min(max(position, limit.min), limit.max)
         }
     }
 }

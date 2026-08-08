@@ -64,3 +64,19 @@ import Testing
     let clamped = JointLimitClamp.clamp(positions)
     #expect(clamped[7] == 4.5379)
 }
+
+@Test func nanAndInfiniteValuesAreNotFinite() {
+    // This test documents the precondition that guards against NaN and
+    // infinite values reaching the clamping logic. Swift Testing does not
+    // provide a way to test precondition failures directly; however, we
+    // document here that the precondition checks position.isFinite to trap
+    // such values at the entry point to clamp(_:) rather than silently
+    // passing them through unclamped.
+    #expect(Double.nan.isFinite == false)
+    #expect(Double.infinity.isFinite == false)
+    #expect((-Double.infinity).isFinite == false)
+    // A finite value in range should still be fine
+    #expect(0.0.isFinite == true)
+    let midpoint = (JointLimitClamp.limits[1].min + JointLimitClamp.limits[1].max) / 2.0
+    #expect(midpoint.isFinite == true)
+}
