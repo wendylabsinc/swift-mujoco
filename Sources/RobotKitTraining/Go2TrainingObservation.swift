@@ -22,6 +22,18 @@ public struct Go2TrainingObservation: ObservationEncoding, Sendable {
     /// The base's linear velocity in its own local (body) frame. Not part
     /// of `asArray` — used only for reward (velocity-tracking).
     public let baseLinearVelocity: (Double, Double, Double)
+    /// The base's angular velocity (yaw rate is index 2), in raw/unscaled
+    /// form. Not part of `asArray` in this form — used for reward
+    /// (velocity-tracking). It is also encoded, scaled by ×0.25, into
+    /// `asArray`'s first 3 indices via `rawEncoded`; this property exposes
+    /// the same underlying value unscaled, specifically for reward
+    /// computation.
+    public let baseAngularVelocity: (Double, Double, Double)
+    /// The target base velocity (x, y linear, yaw angular) the environment
+    /// was constructed to track. Not part of `asArray` — used only for
+    /// reward (velocity-tracking), so the reward can track whatever target
+    /// the observation was actually built against instead of assuming zero.
+    public let commandedVelocity: (Double, Double, Double)
 
     /// The scaled 45-value policy input vector, stored inline (fixed size,
     /// no heap allocation) following this repo's `MuJoCo.Mat3` convention.
@@ -29,7 +41,9 @@ public struct Go2TrainingObservation: ObservationEncoding, Sendable {
 
     public init(
         rawEncoded: [Float], baseHeight: Double, upright: Double,
-        baseLinearVelocity: (Double, Double, Double)
+        baseLinearVelocity: (Double, Double, Double),
+        baseAngularVelocity: (Double, Double, Double),
+        commandedVelocity: (Double, Double, Double)
     ) {
         precondition(
             rawEncoded.count == 45, "Go2TrainingObservation: expected 45 values, got \(rawEncoded.count)")
@@ -43,6 +57,8 @@ public struct Go2TrainingObservation: ObservationEncoding, Sendable {
         self.baseHeight = baseHeight
         self.upright = upright
         self.baseLinearVelocity = baseLinearVelocity
+        self.baseAngularVelocity = baseAngularVelocity
+        self.commandedVelocity = commandedVelocity
     }
 
     /// Heap-allocating escape hatch for `ObservationEncoding`'s `[Float]`-

@@ -118,6 +118,8 @@ public final class Go2TrainingEnv: Environment {
         let rawEncoded = encoder.encode(robotObservation, commandedVelocity: commandedVelocity)
         return Go2TrainingObservation(
             rawEncoded: rawEncoded, baseHeight: sim.baseHeight, upright: sim.upright,
-            baseLinearVelocity: sim.baseLinearVelocity)
+            baseLinearVelocity: sim.baseLinearVelocity,
+            baseAngularVelocity: robotObservation.imu.angularVelocity,
+            commandedVelocity: commandedVelocity)
     }
 }

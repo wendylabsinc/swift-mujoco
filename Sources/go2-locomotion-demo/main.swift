@@ -22,21 +22,20 @@ let iterations = 500
 let maxStepsPerEpisode = 1000
 let checkpointURL = URL(fileURLWithPath: "go2-policy-checkpoint.json")
 
-/// Negative squared tracking error between the robot's actual base linear
-/// velocity (x/y) and zero — `Go2TrainingEnv()`'s default velocity command —
-/// plus a small per-step alive bonus. So during training this rewards
-/// standing still and penalizes any linear drift. No yaw-rate/`wz` term:
-/// unlike the earlier `Go2Kit` stack's `go2Reward` (which tracked
-/// `baseAngularVelocity` against a `velocityCommand.wz`),
-/// `Go2TrainingObservation` doesn't currently expose angular velocity or a
-/// commanded velocity, so this can only track what's available. Restoring
-/// full parity with the old reward shape would mean extending
-/// `Go2TrainingObservation` with those fields in a future task — out of
-/// scope here.
+/// Negative squared tracking error between the robot's actual base velocity
+/// (x/y linear, plus yaw rate) and whatever `commandedVelocity` the
+/// environment was constructed with — `Go2TrainingEnv()`'s default is zero
+/// on all three, so by default this rewards standing still and penalizes
+/// any linear drift or yaw spin, matching the earlier `Go2Kit` stack's
+/// `go2Reward` shape (which tracked `baseAngularVelocity` against a
+/// `velocityCommand.wz`) now that `Go2TrainingObservation` carries both
+/// `baseAngularVelocity` and `commandedVelocity`. Plus a small per-step
+/// alive bonus.
 func go2Reward(_ obs: Go2TrainingObservation) -> Float {
-    let vxError = Float(obs.baseLinearVelocity.0)
-    let vyError = Float(obs.baseLinearVelocity.1)
-    let trackingPenalty = vxError * vxError + vyError * vyError
+    let vxError = Float(obs.baseLinearVelocity.0 - obs.commandedVelocity.0)
+    let vyError = Float(obs.baseLinearVelocity.1 - obs.commandedVelocity.1)
+    let wzError = Float(obs.baseAngularVelocity.2 - obs.commandedVelocity.2)
+    let trackingPenalty = vxError * vxError + vyError * vyError + wzError * wzError
     let aliveBonus: Float = 0.1
     return aliveBonus - trackingPenalty
 }
