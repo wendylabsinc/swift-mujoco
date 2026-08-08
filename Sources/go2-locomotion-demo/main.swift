@@ -22,12 +22,17 @@ let iterations = 500
 let maxStepsPerEpisode = 1000
 let checkpointURL = URL(fileURLWithPath: "go2-policy-checkpoint.json")
 
-/// Negative squared tracking error between the robot's actual base velocity
-/// (linear x/y, plus yaw rate) and the commanded `vx, vy, wz`, plus a small
-/// per-step alive bonus. `Go2TrainingEnv()`'s default velocity command is
-/// zero, so during training this rewards standing still and penalizes any
-/// drift — the same reward shape the earlier `Go2Kit` stack's
-/// `go2Reward` used, now reading `Go2TrainingObservation`'s fields.
+/// Negative squared tracking error between the robot's actual base linear
+/// velocity (x/y) and zero — `Go2TrainingEnv()`'s default velocity command —
+/// plus a small per-step alive bonus. So during training this rewards
+/// standing still and penalizes any linear drift. No yaw-rate/`wz` term:
+/// unlike the earlier `Go2Kit` stack's `go2Reward` (which tracked
+/// `baseAngularVelocity` against a `velocityCommand.wz`),
+/// `Go2TrainingObservation` doesn't currently expose angular velocity or a
+/// commanded velocity, so this can only track what's available. Restoring
+/// full parity with the old reward shape would mean extending
+/// `Go2TrainingObservation` with those fields in a future task — out of
+/// scope here.
 func go2Reward(_ obs: Go2TrainingObservation) -> Float {
     let vxError = Float(obs.baseLinearVelocity.0)
     let vyError = Float(obs.baseLinearVelocity.1)
