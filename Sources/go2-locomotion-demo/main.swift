@@ -45,32 +45,6 @@ func meanReturn(_ trajectories: [Trajectory]) -> Float {
     return totals.reduce(0, +) / Float(totals.count)
 }
 
-func saveCheckpoint(_ weights: PolicyWeights) throws {
-    struct Checkpoint: Codable {
-        let w1: [Float], b1: [Float], w2: [Float], b2: [Float], logStd: [Float]
-        let inputDimensions: Int, hiddenDimensions: Int, actionDimensions: Int
-    }
-    let checkpoint = Checkpoint(
-        w1: weights.w1, b1: weights.b1, w2: weights.w2, b2: weights.b2, logStd: weights.logStd,
-        inputDimensions: weights.inputDimensions, hiddenDimensions: weights.hiddenDimensions,
-        actionDimensions: weights.actionDimensions
-    )
-    try JSONEncoder().encode(checkpoint).write(to: checkpointURL)
-}
-
-func loadCheckpoint() throws -> PolicyWeights {
-    struct Checkpoint: Codable {
-        let w1: [Float], b1: [Float], w2: [Float], b2: [Float], logStd: [Float]
-        let inputDimensions: Int, hiddenDimensions: Int, actionDimensions: Int
-    }
-    let checkpoint = try JSONDecoder().decode(Checkpoint.self, from: Data(contentsOf: checkpointURL))
-    return PolicyWeights(
-        w1: checkpoint.w1, b1: checkpoint.b1, w2: checkpoint.w2, b2: checkpoint.b2, logStd: checkpoint.logStd,
-        inputDimensions: checkpoint.inputDimensions, hiddenDimensions: checkpoint.hiddenDimensions,
-        actionDimensions: checkpoint.actionDimensions
-    )
-}
-
 let learn = CommandLine.arguments.contains("--learn")
 
 await RunModeKey.$current.withValue(learn ? .learn : .infer) {
@@ -91,12 +65,12 @@ await RunModeKey.$current.withValue(learn ? .learn : .infer) {
             let (policyLoss, valueLoss) = trainer.trainStep(trajectories: trajectories)
             print("iter \(iteration): mean return \(meanReturn(trajectories))  (policy loss \(policyLoss), value loss \(valueLoss))")
             if iteration % 20 == 0 {
-                try? saveCheckpoint(trainer.policy.snapshot())
+                try? saveCheckpoint(trainer.policy.snapshot(), to: checkpointURL)
             }
         }
-        try? saveCheckpoint(trainer.policy.snapshot())
+        try? saveCheckpoint(trainer.policy.snapshot(), to: checkpointURL)
     case .infer:
-        guard let weights = try? loadCheckpoint() else {
+        guard let weights = try? loadCheckpoint(from: checkpointURL) else {
             print("No checkpoint at \(checkpointURL.path) — run with --learn first.")
             return
         }
