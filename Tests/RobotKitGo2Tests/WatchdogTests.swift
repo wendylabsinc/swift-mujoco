@@ -36,3 +36,13 @@ import Testing
     clock.value = 0.46
     #expect(watchdog.isStale == true)  // 0.26s since heartbeat, past the 0.25s timeout
 }
+
+@Test func failsClosedWhenNowReturnsNaN() {
+    final class Clock { var value: Double = 0.0 }
+    let clock = Clock()
+    let watchdog = Watchdog(timeout: 0.25, now: { clock.value })
+    // Inject NaN: now() - lastHeartbeat will be NaN
+    clock.value = Double.nan
+    // NaN should be treated as stale (fail closed), not fresh (fail open)
+    #expect(watchdog.isStale == true)
+}

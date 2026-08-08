@@ -29,6 +29,6 @@ public final class Watchdog {
     /// `true` once more than `timeout` seconds have passed since the last
     /// `heartbeat()` call (or since construction, if none has happened yet).
     public var isStale: Bool {
-        now() - lastHeartbeat > timeout
+        !(now() - lastHeartbeat <= timeout)
     }
 }
