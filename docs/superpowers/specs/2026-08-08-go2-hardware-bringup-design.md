@@ -172,15 +172,20 @@ since the last received `LowState`.
 
 ## Bring-up checklist (delivered as a document, not code)
 
-1. Physical check — robot on a stand or in a clear area, no people/obstacles
+1. Physical check — robot on a stand with feet off the ground (required for
+   this bring-up, not optional — every way the run can end drops the joints
+   limp, so a ground-standing robot would collapse), no people/obstacles
    nearby, physical means of cutting power within reach.
 2. Network check — `ping woof.local` succeeds.
-3. Run `go2-observe`; confirm `LowState` arrives and the printed
+3. Confirm the robot's factory sport/motion service is disabled — it
+   commands the same motors at low level, and would otherwise fight our
+   commands the moment step 5 starts publishing.
+4. Run `go2-observe`; confirm `LowState` arrives and the printed
    joints/IMU/foot-forces look sane for however the robot is actually
    resting. Zero risk — this step never publishes anything.
-4. Only after step 3 checks out: run `go2-hardware-bringup`, watching the
+5. Only after step 4 checks out: run `go2-hardware-bringup`, watching the
    robot the entire time, ready to Ctrl-C or cut power immediately.
-5. After: confirm it reached the stand pose; note anything unusual. Walking,
+6. After: confirm it reached the stand pose; note anything unusual. Walking,
    the trained policy, or anything beyond holding a stand pose is out of
    scope for this bring-up.
 
