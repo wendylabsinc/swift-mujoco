@@ -9,9 +9,10 @@ import MuJoCoRLEnv
 /// output and applies the earlier `Go2Kit` stack's proven scale factors on
 /// top, at this training-only boundary — `ObservationEncoder` itself is
 /// unscaled and unchanged. Four of the encoder's six segments (projected
-/// gravity, commanded velocity, joint position delta, previous action) were
-/// already scale 1.0 in both `Go2Kit` and `ObservationEncoder`; only base
-/// angular velocity (×0.25) and joint velocity (×0.05) need scaling here.
+/// gravity, commanded velocity, joint position delta, previous action) are
+/// already scale 1.0 in both `ObservationEncoder` and the earlier `Go2Kit`
+/// stack's historical scale factors; only base angular velocity (×0.25) and
+/// joint velocity (×0.05) need scaling here.
 public struct Go2TrainingObservation: ObservationEncoding, Sendable {
     /// Height of the base body above the ground plane. Not part of
     /// `asArray` — used only for fall detection.
