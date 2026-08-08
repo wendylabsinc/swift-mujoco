@@ -81,8 +81,8 @@ public final class CartpoleEnv: Environment {
 
     /// Out of bounds OR the episode's own step cap — this environment treats
     /// its step limit as part of its own termination condition, unlike
-    /// `Go2Environment`, where the training harness's external `maxSteps`
-    /// plays that role instead.
+    /// `RobotKitTraining.Go2TrainingEnv`, where the training harness's
+    /// external `maxSteps` plays that role instead.
     public var isTerminated: Bool {
         let obs = observation()
         let outOfBounds =

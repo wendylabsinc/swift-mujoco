@@ -49,11 +49,12 @@ constrains Apple platforms, and Linux is where this actually deploys.
   Go2 messages, CRC, and the adapter; `RobotKitSim` drives a MuJoCo Go2 that
   speaks the robot's own wire messages; `RobotKitROS2` provides the DDS
   transport.
-- `Go2Kit` — `Go2Environment`, a MuJoCo-backed Unitree Go2 quadruped driven
-  by a joint-space PD controller, loading the real `unitree_go2` model via
-  `WendyMuJoCo.Menagerie`. Gated behind `MUJOCO_RL_DEMO=1` in `Package.swift`
-  alongside the other RL-demo targets — not `#if os(macOS)` — even though it
-  has no direct MLX dependency of its own.
+- `RobotKitTraining` — `Go2TrainingEnv`, an `Environment` conformance
+  wrapping `RobotKitSim.Go2Simulator` for RL training, plus
+  `Go2TrainingObservation` (the policy-input vector, built from
+  `RobotKit.ObservationEncoder`'s output). Unlike the MLX-Swift targets
+  below, it has no MLX dependency and is not gated behind
+  `MUJOCO_RL_DEMO=1` — it builds and tests everywhere `RobotKitSim` does.
 - `MLXPolicyTraining` — MLX-Swift policy/value networks and PPO training
   step shared by `mujoco-rl-demo` and `go2-locomotion-demo`. macOS only
   (MLX is Metal-backed), gated behind `MUJOCO_RL_DEMO=1` in `Package.swift`
