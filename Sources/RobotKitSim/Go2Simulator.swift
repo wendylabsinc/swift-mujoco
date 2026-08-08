@@ -114,10 +114,11 @@ public final class Go2Simulator {
 
     /// The base's linear velocity, expressed in the base's own local (body)
     /// frame. MuJoCo's free-joint qvel linear part is world-frame, so this
-    /// rotates it by the base orientation's transpose — the same `Rᵀ·v`
-    /// transform `upright`'s orientation math uses. Training-only concern
-    /// (velocity-tracking reward), ported from the earlier `Go2Kit` stack's
-    /// identical `Go2Environment.observation()` computation.
+    /// rotates it into the body frame by the base orientation's transpose
+    /// (`Rᵀ·v` — the inverse of the world-from-body rotation matrix).
+    /// Training-only concern (velocity-tracking reward), ported from the
+    /// earlier `Go2Kit` stack's identical `Go2Environment.observation()`
+    /// computation.
     public var baseLinearVelocity: (Double, Double, Double) {
         let worldVelocity = Vec3(
             data.qvel(at: baseDofAdr + 0), data.qvel(at: baseDofAdr + 1), data.qvel(at: baseDofAdr + 2))
