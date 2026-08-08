@@ -1,5 +1,7 @@
 # RobotKit: Go2 locomotion (sim + MLX training) Implementation Plan
 
+**Superseded:** `Go2Kit`, described below, was retired in favor of `RobotKitTraining`/`Go2TrainingEnv` — see `docs/superpowers/specs/2026-08-07-robotkit-training-reconciliation-design.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A general `Environment`/`Policy` seam (`RobotKit`), a vector-action-capable MLX PPO/REINFORCE stack (`MLXPolicyTraining`), and a Go2-specific instantiation (`Go2Kit`) trained in MuJoCo — so `swift run go2-locomotion-demo` runs inference and `swift run go2-locomotion-demo --learn` trains, with `mujoco-rl-demo`'s existing cartpole demo staying behavior-identical throughout.

@@ -1,5 +1,7 @@
 # RobotKit: Go2 locomotion (sim + MLX training) — design
 
+**Superseded:** `Go2Kit`, described below, was retired in favor of `RobotKitTraining`/`Go2TrainingEnv` — see `docs/superpowers/specs/2026-08-07-robotkit-training-reconciliation-design.md`.
+
 **Date:** 2026-08-07
 **Status:** Approved (brainstorming) — pending implementation plan
 **Phase:** 1 of 2 (sim-only; Phase 2 is real hardware, named but not designed here)
