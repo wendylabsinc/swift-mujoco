@@ -1,4 +1,5 @@
 // Sources/RobotKitSim/Go2Simulator.swift
+import CMuJoCo
 import MuJoCo
 import RobotKit
 import RobotKitGo2
@@ -30,6 +31,11 @@ public final class Go2Simulator {
     private let accelSensor: MjModel.SensorInfo?
     private let quatSensor: MjModel.SensorInfo?
     private var lastTorques: [Double]
+    /// qpos/dof address of the base body's free joint (7 qpos: xyz + wxyz
+    /// quat; 6 dof: linear vel + local-frame angular vel). Resolved once at
+    /// init, the same way `qposAddressForJoint` is.
+    private let baseQposAdr: Int
+    private let baseDofAdr: Int
 
     public convenience init(modelXMLPath: String) throws {
         try self.init(model: MjModel.load(xmlPath: modelXMLPath))
@@ -72,9 +78,87 @@ public final class Go2Simulator {
         self.accelSensor = model.sensor(named: "rk_accel")
         self.quatSensor = model.sensor(named: "rk_quat")
         self.lastTorques = [Double](repeating: 0, count: Go2Adapter.jointCount)
+
+        guard let freeJoint = model.joints.first(where: { Int32($0.type) == Int32(mjJNT_FREE.rawValue) })
+        else {
+            preconditionFailure("model has no free joint for its base body")
+        }
+        self.baseQposAdr = freeJoint.qposadr
+        self.baseDofAdr = freeJoint.dofadr
     }
 
     public var time: Double { data.time }
+
+    /// Read-only access to the underlying simulation, for callers that need
+    /// to feed a running rollout into `WendyMuJoCo.WorldSimRecorder` (e.g. a
+    /// locomotion demo's inference loop) — mirrors the earlier `Go2Kit`
+    /// stack's identical `Go2Environment.mjModel`/`.mjData` exposure.
+    public var mjModel: MjModel { model }
+    public var mjData: MjData { data }
+
+    /// Height of the base body above the ground plane — the free joint's
+    /// qpos z. Training-only concern (fall detection): `RobotObservation`
+    /// deliberately excludes it, so callers that need it read it here
+    /// directly rather than through `lowState()`/`Go2Adapter`.
+    public var baseHeight: Double { data.qpos(at: baseQposAdr + 2) }
+
+    /// 1.0 when perfectly upright, falling toward 0 (and below) as the base
+    /// tips over — the local +z axis rotated into world by the base's
+    /// orientation, dotted with world +z. Training-only concern (fall
+    /// detection), ported from the earlier `Go2Kit` stack's identical
+    /// `Go2Environment.observation()` computation.
+    public var upright: Double {
+        let localUp = rotVecQuat(Vec3(0, 0, 1), baseOrientation)
+        return localUp.dot(Vec3(0, 0, 1))
+    }
+
+    /// The base's linear velocity, expressed in the base's own local (body)
+    /// frame. MuJoCo's free-joint qvel linear part is world-frame, so this
+    /// rotates it by the base orientation's transpose — the same `Rᵀ·v`
+    /// transform `upright`'s orientation math uses. Training-only concern
+    /// (velocity-tracking reward), ported from the earlier `Go2Kit` stack's
+    /// identical `Go2Environment.observation()` computation.
+    public var baseLinearVelocity: (Double, Double, Double) {
+        let worldVelocity = Vec3(
+            data.qvel(at: baseDofAdr + 0), data.qvel(at: baseDofAdr + 1), data.qvel(at: baseDofAdr + 2))
+        let local = quat2Mat(baseOrientation).transposeTimes(worldVelocity)
+        return (local.x, local.y, local.z)
+    }
+
+    private var baseOrientation: Quat {
+        Quat(
+            w: data.qpos(at: baseQposAdr + 3), x: data.qpos(at: baseQposAdr + 4),
+            y: data.qpos(at: baseQposAdr + 5), z: data.qpos(at: baseQposAdr + 6))
+    }
+
+    /// Resets to a specified standing pose — base at `(0, 0, baseHeight)`,
+    /// level, zero velocity, with each canonical joint at
+    /// `jointPositions[c]` — rather than the model's compiled `qpos0`
+    /// defaults, which for the raw Menagerie Go2 place every leg joint at
+    /// angle zero (outside the calf joint's declared range, an immediately
+    /// unstable pose unsuitable as a training reset point). Ported from the
+    /// earlier `Go2Kit` stack's identical `Go2Environment.reset()`
+    /// computation, routed through this simulator's own canonical-order
+    /// `qposAddressForJoint` rather than a second, separately-resolved
+    /// joint-address table.
+    public func reset(baseHeight: Double, jointPositions: [Double]) {
+        precondition(
+            jointPositions.count == Go2Adapter.jointCount,
+            "jointPositions must have \(Go2Adapter.jointCount) entries, got \(jointPositions.count)")
+        mjResetData(model, data)
+        data.setQpos(at: baseQposAdr + 0, 0)
+        data.setQpos(at: baseQposAdr + 1, 0)
+        data.setQpos(at: baseQposAdr + 2, baseHeight)
+        data.setQpos(at: baseQposAdr + 3, 1)  // quat w
+        data.setQpos(at: baseQposAdr + 4, 0)  // quat x
+        data.setQpos(at: baseQposAdr + 5, 0)  // quat y
+        data.setQpos(at: baseQposAdr + 6, 0)  // quat z
+        for (c, position) in jointPositions.enumerated() {
+            data.setQpos(at: qposAddressForJoint[c], position)
+        }
+        lastTorques = [Double](repeating: 0, count: Go2Adapter.jointCount)
+        mjForward(model, data)
+    }
 
     public func reset() {
         mjResetData(model, data)
