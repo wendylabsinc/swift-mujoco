@@ -1,0 +1,16 @@
+# The iterated app. This is the one to run under `wendy run --watch`.
+#
+# It records one room per run and prints every room it has ever recorded. Edit
+# a source file, let --watch redeploy, and the count climbs instead of
+# resetting — that growth is the sidecar working.
+FROM swift:6.3-noble AS build
+
+WORKDIR /app
+COPY . /app/
+RUN --mount=type=cache,target=/root/.swiftpm \
+    swift build -c release --product WorldDemo
+
+FROM swift:6.3-noble-slim
+COPY --from=build /app/.build/release/WorldDemo /usr/local/bin/world-demo
+
+ENTRYPOINT ["/usr/local/bin/world-demo"]

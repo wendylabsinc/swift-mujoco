@@ -1,0 +1,24 @@
+# The world sidecar: SLAM-adjacent state that must outlive `wendy run --watch`.
+#
+# Deploy once and leave it alone. It is deliberately NOT the app you iterate
+# on — that is the whole design. See docs/superpowers/specs/2026-08-09-world-sidecar-design.md.
+FROM swift:6.3-noble AS build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libsqlite3-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY . /app/
+RUN --mount=type=cache,target=/root/.swiftpm \
+    swift build -c release --product WendyWorldServer
+
+FROM swift:6.3-noble-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libsqlite3-0 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /app/.build/release/WendyWorldServer /usr/local/bin/wendy-world-server
+
+# The socket and database both live on the persist volume mounted at /world,
+# which the consumer app also mounts by declaring the same persist `name`.
+ENTRYPOINT ["/usr/local/bin/wendy-world-server"]

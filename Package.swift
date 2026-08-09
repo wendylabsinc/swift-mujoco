@@ -182,6 +182,13 @@ var targets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
         ],
         path: "Sources/wendy-world-server"),
+    .executableTarget(
+        name: "WorldDemo",
+        dependencies: [
+            "RobotKitWorld", "WorldModel",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Sources/world-demo"),
     .testTarget(
         name: "RobotKitWorldTests",
         dependencies: [

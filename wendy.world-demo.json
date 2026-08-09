@@ -1,0 +1,11 @@
+{
+  "appId": "sh.wendy.go2-world-demo",
+  "platform": "linux",
+  "version": "0.1.0",
+  "entitlements": [
+    { "type": "persist", "name": "go2-world", "path": "/world" }
+  ],
+  "env": {
+    "WORLD_SOCKET": "/world/world.sock"
+  }
+}
