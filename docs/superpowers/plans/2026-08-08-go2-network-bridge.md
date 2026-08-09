@@ -1,0 +1,381 @@
+# go2-network-bridge Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Relay real `LowState` telemetry from the Go2's native DDS network (reachable only via `woof.local`'s Ethernet link to the robot) onto the WiFi-reachable network, so existing macOS tooling (`go2-observe`, `go2-hardware-bringup`) can finally see genuine robot state.
+
+**Architecture:** A new Swift executable, `go2-network-bridge`, opens two `ROS2Transport` instances in one process — one pinned to the robot's Ethernet interface, one on the default (WiFi-reachable) interface — and relays `LowState` unmodified from one to the other. Deployed to `woof.local` as a standalone WendyOS app (Stagefile + `wendy.json`, `frameworks.ros2` with host-scope discovery).
+
+**Tech Stack:** Swift 6.3, existing `RobotKit`/`RobotKitGo2`/`RobotKitROS2` (already proven on Linux ARM64 in this repo's own CI), WendyOS `frameworks.ros2` + host-network entitlement, a Stagefile (not a Dockerfile — Stagefiles build/run substantially faster in this deployment setup).
+
+## Global Constraints
+
+- **State-only. No `LowCmd` path anywhere in this executable, in either direction.** Matches `go2-observe`'s established principle: the capability to command the robot must not exist in the code, not merely go unused.
+- **This is a new, standalone WendyOS app** — never combined with `border-collie-demo` or any other existing app, and not expected to run concurrently with anything else.
+- **Robot-side interface (`enP8p1s0`) is a required CLI argument**, not a default — CycloneDDS's normal interface-selection heuristics pick the default-route interface (WiFi), which would silently bind to the wrong network.
+- **WiFi-side transport has no explicit interface** — uses plain `.ddsMulticast(domainId:)`, letting CycloneDDS pick the default outbound interface, since that interface's name (`wlx00c0cab5f14a`, MAC-derived) could change if WiFi hardware changes.
+- **Both sides use DDS domain 0**, matching `go2-observe`'s and `go2-hardware-bringup`'s existing default.
+- **No decode into `RobotObservation`, no `Go2Adapter` involvement.** This relays the raw `LowState` DDS message unmodified — there is no interpretation logic in this component at all, which is what keeps it small enough to audit for the one property that matters most (no `LowCmd` path exists).
+- **Build/test with `export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig`.** Task 1 and Task 2 need only `swift build`/`swift test` on this Mac — no container, no device, no MuJoCo (the new target depends only on `RobotKit`/`RobotKitGo2`/`RobotKitROS2`, exactly matching `go2-observe`'s/`go2-hardware-bringup`'s own dependency list).
+- **Task 3 is the first task that touches the real robot's companion computer (`woof.local`)** — deploying and starting a new container there is a real action on real infrastructure; don't leave the device in a broken app-deployment state, and confirm cleanly before declaring the task done.
+- Spec: `docs/superpowers/specs/2026-08-08-go2-network-bridge-design.md`.
+
+---
+
+### Task 1: Verify `ddsNetworkInterface` is honored by the plain `.dds` transport type
+
+The whole design depends on `TransportConfig`'s `ddsNetworkInterface` field actually working when set via the memberwise initializer on a `.dds`-type config (not just the `.rcl` backend its doc comment specifically discusses). This has not been run and observed — verify it for real before building anything around the assumption.
+
+**Files:**
+- Create: `Tests/RobotKitROS2Tests/ROS2TransportNetworkInterfaceTests.swift`
+
+**Interfaces:**
+- Consumes: `RobotKitROS2.ROS2Transport` (existing, unchanged — `init(nodeName:transport:) async throws`, `subscribe<M: ROS2Message>(_:topic:) async throws -> AsyncStream<M>`, `publish<M: ROS2Message>(_:topic:) async throws`, `shutdown() async`), `SwiftROS2Transport.TransportConfig` (existing, unchanged — the memberwise `init(type:domainId:...ddsNetworkInterface:)` and the `.dds` case of `TransportType`), `SwiftROS2`'s `StringMsg` test message type (already used by the existing `ROS2TransportTests.swift`).
+- Produces: nothing new for later tasks to consume — this is a standalone verification test. Its outcome (pass vs. a hard compile/runtime error) is what later tasks depend on being true.
+
+- [ ] **Step 1: Write the verification test**
+
+```swift
+// Tests/RobotKitROS2Tests/ROS2TransportNetworkInterfaceTests.swift
+import SwiftROS2
+import Testing
+
+@testable import RobotKitROS2
+
+@Test func ros2TransportRoundTripsOverDDSWithExplicitNetworkInterface() async throws {
+    #if os(macOS)
+    let loopbackInterface = "lo0"
+    #else
+    let loopbackInterface = "lo"
+    #endif
+
+    // The memberwise TransportConfig init is required here — the convenience
+    // factory .ddsMulticast(domainId:) does not expose ddsNetworkInterface.
+    // This is the exact construction go2-network-bridge's robot-side
+    // transport will use.
+    let config = TransportConfig(
+        type: .dds, domainId: 79, ddsNetworkInterface: loopbackInterface)
+    let transport = try await ROS2Transport(nodeName: "robotkit_iface_test", transport: config)
+    defer { Task { await transport.shutdown() } }
+
+    let stream = try await transport.subscribe(StringMsg.self, topic: "robotkit_iface_probe")
+    // DDS discovery is not instantaneous; give the reader time to match.
+    try await Task.sleep(for: .milliseconds(500))
+
+    // Publish repeatedly in the background — a single publish can land
+    // before discovery completes and be dropped by best-effort QoS.
+    let publisher = Task {
+        for _ in 0..<40 {
+            try? await transport.publish(StringMsg(data: "ping"), topic: "robotkit_iface_probe")
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    // First of: a received message, or a 3-second timeout.
+    let result = await withTaskGroup(of: String?.self) { group -> String? in
+        defer { group.cancelAll() }
+        group.addTask {
+            for await msg in stream { return msg.data }
+            return nil
+        }
+        group.addTask {
+            try? await Task.sleep(for: .seconds(3))
+            return nil
+        }
+        return await group.next() ?? nil
+    }
+    publisher.cancel()
+
+    if result == nil {
+        // No DDS discovery in this environment (common in sandboxed CI) —
+        // matches the existing ros2TransportRoundTripsOverDDS() convention.
+        print("[skip] DDS loopback discovery unavailable")
+        return
+    }
+    #expect(result == "ping")
+}
+```
+
+- [ ] **Step 2: Run it**
+
+```bash
+export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
+swift test --filter ROS2TransportNetworkInterfaceTests
+```
+
+Expected: PASS (or the documented `[skip] DDS loopback discovery unavailable` outcome if this specific sandbox has no DDS discovery — matching the existing `ros2TransportRoundTripsOverDDS` test's own accepted behavior). A build failure (the memberwise `TransportConfig` init or `ddsNetworkInterface` not existing) or a hard runtime crash (not a skip — an actual error) means the assumption this whole plan depends on is false; stop and report this back rather than proceeding to Task 2, since every later task assumes this works.
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add Tests/RobotKitROS2Tests/ROS2TransportNetworkInterfaceTests.swift
+git commit -m "test: verify TransportConfig.ddsNetworkInterface works with the plain .dds transport type"
+```
+
+---
+
+### Task 2: `go2-network-bridge` executable
+
+**Files:**
+- Modify: `Package.swift`
+- Create: `Sources/go2-network-bridge/main.swift`
+
+**Interfaces:**
+- Consumes: `RobotKitROS2.ROS2Transport`, `RobotKitGo2`'s generated `LowState` message type (via `RobotKitROS2`/`SwiftROS2` re-export, same as `go2-observe`/`go2-hardware-bringup` already use — `import RobotKitGo2` then reference `LowState` directly, matching those files' existing `import` list and usage), `SwiftROS2Transport.TransportConfig` (memberwise init, verified in Task 1).
+- Produces: the `go2-network-bridge` executable, with `--robot-interface <name>` (required), `--topic-state <name>` (default `lowstate`), `--domain <id>` (default `0`).
+
+- [ ] **Step 1: Add the `Go2NetworkBridge` target**
+
+In `Package.swift`, append to the unconditional `targets` array (after the existing `Go2HardwareBringup` entry):
+
+```swift
+    .executableTarget(
+        name: "Go2NetworkBridge",
+        dependencies: ["RobotKit", "RobotKitGo2", "RobotKitROS2"],
+        path: "Sources/go2-network-bridge"),
+```
+
+And to the unconditional `products` array (after `go2-hardware-bringup`):
+
+```swift
+    .executable(name: "go2-network-bridge", targets: ["Go2NetworkBridge"]),
+```
+
+- [ ] **Step 2: Write `go2-network-bridge/main.swift`**
+
+```swift
+// Sources/go2-network-bridge/main.swift
+import Foundation
+import RobotKit
+import RobotKitGo2
+import RobotKitROS2
+import SwiftROS2
+
+// Relays real LowState from the Go2's native DDS network (reachable only on
+// the robot's own Ethernet interface) onto a WiFi-reachable network, so
+// off-robot tooling (go2-observe, go2-hardware-bringup) can see genuine
+// robot telemetry. State-only: there is no LowCmd code path anywhere in
+// this binary, in either direction — the capability to command the robot
+// must not exist here, matching go2-observe's own established principle.
+// Runs continuously as a long-lived service, not a one-shot tool.
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+var robotInterface: String?
+var stateTopic = "lowstate"
+var domainId = 0
+var index = 0
+while index < arguments.count {
+    switch arguments[index] {
+    case "--robot-interface": index += 1; if index < arguments.count { robotInterface = arguments[index] }
+    case "--topic-state": index += 1; if index < arguments.count { stateTopic = arguments[index] }
+    case "--domain": index += 1; if index < arguments.count { domainId = Int(arguments[index]) ?? domainId }
+    default: break
+    }
+    index += 1
+}
+
+guard let robotInterface else {
+    print(
+        "[go2-network-bridge] --robot-interface is required (e.g. --robot-interface enP8p1s0). "
+            + "Usage: go2-network-bridge --robot-interface <name> [--topic-state lowstate] [--domain 0]")
+    exit(2)
+}
+
+print("[go2-network-bridge] robot side: interface \(robotInterface), domain \(domainId), topic '\(stateTopic)'")
+let robotSideConfig = TransportConfig(type: .dds, domainId: domainId, ddsNetworkInterface: robotInterface)
+let robotSide = try await ROS2Transport(nodeName: "go2_bridge_robot", transport: robotSideConfig)
+
+print("[go2-network-bridge] wifi side: default interface, domain \(domainId), topic '\(stateTopic)'")
+let wifiSide = try await ROS2Transport(nodeName: "go2_bridge_wifi", transport: .ddsMulticast(domainId: domainId))
+
+let states = try await robotSide.subscribe(LowState.self, topic: stateTopic)
+
+print("[go2-network-bridge] relaying \(stateTopic) — Ctrl-C to stop.")
+
+var didLogPublishFailure = false
+var relayedCount = 0
+
+for await state in states {
+    do {
+        try await wifiSide.publish(state, topic: stateTopic)
+        didLogPublishFailure = false
+        relayedCount += 1
+        if relayedCount % 500 == 0 {
+            print("[go2-network-bridge] relayed \(relayedCount) messages so far")
+        }
+    } catch {
+        // Log only the first failure (or the first after a successful
+        // publish) so a publish failure is distinguishable from silence —
+        // without flooding the log if every publish keeps failing. A
+        // dropped telemetry sample isn't safety-relevant the way a dropped
+        // *command* would be, since this binary never sends commands.
+        if !didLogPublishFailure {
+            print("[go2-network-bridge] publish to \(stateTopic) (wifi side) failed: \(error)")
+            didLogPublishFailure = true
+        }
+    }
+}
+
+// The robot-side subscribe stream ending means that transport gave up —
+// fail loudly and exit non-zero rather than hang forever doing nothing, so
+// the container's restart policy can retry.
+print("[go2-network-bridge] robot-side state stream ended — exiting.")
+await robotSide.shutdown()
+await wifiSide.shutdown()
+exit(1)
+```
+
+- [ ] **Step 3: Build**
+
+```bash
+export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
+swift build
+```
+
+Expected: succeeds. No MLX, no MuJoCo needed — this target has no such dependency.
+
+- [ ] **Step 4: Manually verify graceful behavior with no DDS peer present**
+
+```bash
+export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
+timeout 5 swift run go2-network-bridge --robot-interface lo0 --domain 88 || true
+```
+
+(Use `lo0` on macOS, `lo` on Linux — same loopback-interface convention as Task 1's test.) Expected: prints the "robot side" / "wifi side" / "relaying" lines, then blocks waiting for a `LowState` that will never arrive on an unused domain over loopback — confirms the binary starts up correctly and doesn't crash on a valid-but-empty interface. This does not exercise the real cross-network relay path (that's Task 3's manual verification, against the actual robot) — it only confirms the binary's startup and argument handling are correct.
+
+Separately, confirm the required-argument check works:
+
+```bash
+swift run go2-network-bridge
+```
+
+Expected: prints the "--robot-interface is required" usage message and exits with code 2 — no attempt to construct a transport.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add Package.swift Sources/go2-network-bridge
+git commit -m "feat: add go2-network-bridge, a state-only relay between the robot's DDS network and WiFi"
+```
+
+---
+
+### Task 3: Package, deploy, and verify against the real robot
+
+**Files:**
+- Create: `Stagefile` (repo root)
+- Create: `wendy.json` (repo root)
+
+**Interfaces:**
+- Consumes: the `go2-network-bridge` executable built in Task 2 (built inside the container from this repo's own source via `swift build --product go2-network-bridge -c release`).
+- Produces: a deployed, running WendyOS app on `woof.local` relaying real `LowState`. Nothing further in this repo consumes this task's output directly — its "interface" is the running service on the network, verified manually against `go2-observe`.
+
+This is the first task that touches the real robot's companion computer. Treat deployment actions with the same care as any other real-infrastructure change: confirm success before declaring the task done, and don't leave the device with a half-deployed or crashed app.
+
+- [ ] **Step 1: Write the `Stagefile`**
+
+```yaml
+# Stagefile
+version: 1
+stages:
+  - name: bridge
+    from: swift:6.3-jammy
+    install:
+      apt:
+        packages: [libcyclonedds-dev]
+    copy:
+      - from: local
+        paths: [.]
+        dest: /app/
+    build:
+      lang: swift
+      product: go2-network-bridge
+    entrypoint:
+      exec: [/app/.build/release/go2-network-bridge, --robot-interface, enP8p1s0]
+```
+
+Notes for whoever runs this step:
+- `swift:6.3-jammy` matches this repo's own CI Swift version (6.3) and `woof.local`'s actual OS (Ubuntu 22.04 "jammy"), not just an assumed-compatible tag.
+- `libcyclonedds-dev` mirrors this repo's own CI dependency (`.github/workflows/ci.yml`'s "Install CycloneDDS for swift-ros2" step) — CI's *first* attempt is exactly `apt-get install -y libcyclonedds-dev`, with a from-source fallback only if that fails. Stagefile's `install.apt` has no raw-shell fallback mechanism (a deliberate design property — see `~/git/wendy/wendyos/specs/stagefile-dsl-gaps.md`), so if this specific package is unavailable via apt on the `swift:6.3-jammy` base image, this step will fail loudly at build time in Step 3 below — that failure is the real, immediate signal, not a silent problem discovered later. If it does fail, the fallback is a plain `Dockerfile` for just this one service (`wendy run` auto-detects either shape), building CycloneDDS from source the way CI's fallback does — a deliberate, disclosed deviation from the Stagefile default, not a silent one.
+- `build.product: go2-network-bridge` (compiling to `swift build -c release --product go2-network-bridge`) scopes the build to just this one target, avoiding an attempt to build this package's other, heavier targets (MuJoCo-touching ones) that this deployment doesn't need.
+- `entrypoint.exec` hardcodes `--robot-interface enP8p1s0` since that's `woof.local`'s actual, already-confirmed Ethernet interface name to the robot (confirmed via `wendy device shell` earlier: `enP8p1s0`, `192.168.123.18/24`) — this is deployment-specific configuration for this one device, not a general-purpose default, which is exactly why the executable itself (Task 2) requires it as an explicit argument rather than defaulting to it.
+
+- [ ] **Step 2: Write `wendy.json`**
+
+```json
+{
+  "appId": "sh.wendy.go2-network-bridge",
+  "platform": "linux",
+  "version": "0.1.0",
+  "entitlements": [
+    { "type": "network", "mode": "host" }
+  ],
+  "frameworks": {
+    "ros2": {
+      "domainId": 0,
+      "rmw": "cyclonedds",
+      "discoveryScope": "host"
+    }
+  }
+}
+```
+
+Notes:
+- `"mode": "host"` (not just a bare `{"type": "network"}`) is required — this shares the container's network namespace with the device host, which is what lets the robot-side transport actually reach the real `enP8p1s0` interface rather than being confined to a container-private network.
+- `"discoveryScope": "host"` is required alongside it: `frameworks.ros2` defaults to `"discoveryScope": "app"`, which restricts DDS discovery to this app's own group (via an injected `ROS_LOCALHOST_ONLY=1`) — the opposite of what this relay needs, since it must reach real host network interfaces, not just other containers in its own app group. (Confirmed via `wendy json schema` against `wendy` CLI `2026.08.07-174446` or later — an older CLI, e.g. `2026.07.27`, does not have this field in its schema at all; update the CLI first if `wendy json schema`'s `frameworks.ros2` doesn't list `discoveryScope`.)
+- `domainId: 0` is set explicitly rather than omitted — `frameworks.ros2` auto-derives a domain from a hash of `appId` when `domainId` is omitted, which would silently put this app on some domain other than 0, breaking compatibility with `go2-observe`'s and `go2-hardware-bringup`'s own domain-0 default.
+- `rmw: "cyclonedds"` matches the CycloneDDS dependency already installed in the Stagefile and used throughout this repo's own DDS stack.
+
+- [ ] **Step 3: Validate the manifest**
+
+```bash
+wendy json validate
+```
+
+Expected: `wendy.json is valid.` If not, the error message names exactly what's wrong (per this CLI's own established error-message quality) — fix it before proceeding.
+
+- [ ] **Step 4: Build and deploy to the real robot**
+
+```bash
+wendy run --device woof.local --detach
+```
+
+Expected: the Stagefile builds successfully (watch for the `libcyclonedds-dev` install step specifically, per Step 1's note above) and the app starts on `woof.local`. Confirm it's actually running:
+
+```bash
+wendy device apps list --device woof.local
+```
+
+Expected: `sh.wendy.go2-network-bridge` listed with `runningState: RUNNING`. If it shows `STOPPED` with a `failureCount` or `terminationReason: crashed`, check its logs before proceeding:
+
+```bash
+wendy device logs sh.wendy.go2-network-bridge --device woof.local
+```
+
+Do not proceed to Step 5 with a crashed or absent app — fix the deployment first.
+
+- [ ] **Step 5: The real acceptance test — confirm `go2-observe` now sees real state**
+
+This is the actual point of this whole plan. From this Mac (not `woof.local`):
+
+```bash
+export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
+swift run go2-observe
+```
+
+Expected: real, changing joint/quat/contact output — the exact thing that failed twice earlier this session (40+ seconds of silence on domain 0). If `go2-observe` still sees nothing after a reasonable wait (30-60 seconds), check, in order: `wendy device apps list --device woof.local` (is the bridge still running?), `wendy device logs sh.wendy.go2-network-bridge --device woof.local` (any publish-failure or startup-error lines from Task 2's own logging?), and whether `woof.local`'s WiFi interface is genuinely reachable from this Mac right now (`ping woof.local`).
+
+Stop the observation once confirmed:
+
+```bash
+# Ctrl-C, or if it doesn't respond promptly (a known, pre-existing
+# limitation of go2-observe/go2-demo not handling SIGTERM cleanly):
+pkill -9 -f "go2-observe"
+```
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add Stagefile wendy.json
+git commit -m "feat: deploy go2-network-bridge to woof.local as a standalone WendyOS app"
+```
