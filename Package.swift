@@ -41,9 +41,10 @@ var targets: [Target] = [
     .testTarget(name: "RobotKitTests", dependencies: ["RobotKit"]),
     .target(name: "RobotKitGo2", dependencies: [
         "RobotKit",
+        "RobotKitROS2",
         .product(name: "SwiftROS2", package: "swift-ros2"),
     ]),
-    .testTarget(name: "RobotKitGo2Tests", dependencies: ["RobotKitGo2", "RobotKit"]),
+    .testTarget(name: "RobotKitGo2Tests", dependencies: ["RobotKitGo2", "RobotKit", "RobotKitROS2"]),
     .target(name: "RobotKitSim", dependencies: ["RobotKit", "RobotKitGo2", "MuJoCo", "CMuJoCo"]),
     .testTarget(name: "RobotKitSimTests", dependencies: [
         "RobotKitSim", "RobotKitGo2", "RobotKit", "MuJoCo",
