@@ -118,6 +118,10 @@ var targets: [Target] = [
         name: "Go2HardwareBringup",
         dependencies: ["RobotKit", "RobotKitGo2", "RobotKitROS2"],
         path: "Sources/go2-hardware-bringup"),
+    .executableTarget(
+        name: "Go2NetworkBridge",
+        dependencies: ["RobotKit", "RobotKitGo2", "RobotKitROS2"],
+        path: "Sources/go2-network-bridge"),
 ]
 
 var products: [Product] = [
@@ -134,6 +138,7 @@ var products: [Product] = [
     .executable(name: "go2-policy-demo", targets: ["Go2PolicyDemo"]),
     .executable(name: "go2-observe", targets: ["Go2Observe"]),
     .executable(name: "go2-hardware-bringup", targets: ["Go2HardwareBringup"]),
+    .executable(name: "go2-network-bridge", targets: ["Go2NetworkBridge"]),
 ]
 
 var dependencies: [Package.Dependency] = [
@@ -143,7 +148,16 @@ var dependencies: [Package.Dependency] = [
     // SPM requires a package to be listed here to use its products, even though Hummingbird
     // already depends on it transitively.
     .package(url: "https://github.com/apple/swift-nio.git", from: "2.60.0"),
-    .package(url: "https://github.com/youtalk/swift-ros2", from: "1.3.0"),
+    // Pinned to a fork+commit, not the "from: 1.3.0" upstream release, because
+    // it carries a real fix not yet released upstream (PR pending):
+    // CycloneDDS domain config was process-global per domain_id, so two
+    // ROS2Transport instances on the same domain in one process but with
+    // different ddsNetworkInterface pins would silently share the first's
+    // interface binding — this caused go2-network-bridge to echo LowState
+    // back onto the robot's own control network instead of relaying it to
+    // WiFi. See https://github.com/Joannis/swift-ros2/tree/fix/process-global-domain-interface-isolation.
+    // Revert to the upstream `from:` once the fix is released.
+    .package(url: "https://github.com/Joannis/swift-ros2", revision: "c17f74929d1debb1fe9c06ca24bbf3314944e271"),
 ]
 
 // The MLX-backed RL demo is opt-in via `MUJOCO_RL_DEMO=1`, NOT `#if os(macOS)`.

@@ -90,6 +90,12 @@ constrains Apple platforms, and Linux is where this actually deploys.
   soft-starts to `Go2JointMap.defaultStandPose` over a few seconds and holds.
   Only ever run under the supervised checklist. See
   [Hardware bring-up (Go2)](#hardware-bring-up-go2) below.
+- `go2-network-bridge` — a state-only relay deployed to the Go2's own
+  companion computer: subscribes to real `LowState` on the robot's Ethernet
+  DDS network (a segment the robot's WiFi is not bridged onto) and republishes
+  it unmodified onto WiFi, so off-robot tooling like `go2-observe` can see it.
+  No `LowCmd` code path exists in this binary, in either direction. See
+  [Hardware bring-up (Go2)](#hardware-bring-up-go2) below.
 
 ### Sensors
 
@@ -341,3 +347,16 @@ connectivity check (`go2-observe`), and only then the actual first motion
 Both accept `--domain <id>` (default `0`) and `--topic-state <name>`
 (default `lowstate`); `go2-hardware-bringup` additionally accepts
 `--topic-command <name>` (default `lowcmd`).
+
+If the DDS network the robot's `LowState` actually lives on isn't reachable
+from where `go2-observe`/`go2-hardware-bringup` run (e.g. the robot's
+companion computer has a WiFi network separate from the Ethernet segment its
+own controller uses — the case this codebase was built against), deploy
+`go2-network-bridge` to the companion computer first (see its `Dockerfile` +
+`wendy.json`) so real state actually reaches WiFi. `go2-observe` and
+`go2-network-bridge` both also accept `--peer`/`--wifi-peer <ip>` (switch
+from multicast to explicit unicast discovery) and
+`--interface`/`--wifi-interface <name>` (pin the local network interface
+CycloneDDS binds to) — diagnostics for networks where multicast isn't
+forwarded, or hosts with multiple active interfaces where automatic
+selection picks the wrong one.

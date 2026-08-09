@@ -15,19 +15,49 @@ import SwiftROS2
 let arguments = Array(CommandLine.arguments.dropFirst())
 var domainId: Int = 0
 var stateTopic = "lowstate"
+var peers: [String] = []
+var networkInterface: String?
 var index = 0
 while index < arguments.count {
     switch arguments[index] {
     case "--domain": index += 1; if index < arguments.count { domainId = Int(arguments[index]) ?? domainId }
     case "--topic-state": index += 1; if index < arguments.count { stateTopic = arguments[index] }
-    default: break
+    case "--peer": index += 1; if index < arguments.count { peers.append(arguments[index]) }
+    case "--interface": index += 1; if index < arguments.count { networkInterface = arguments[index] }
+    default:
+        print("[go2-observe] unknown argument: \(arguments[index])")
+        exit(2)
     }
     index += 1
 }
 
-print("[go2-observe] connecting (domain \(domainId), topic '\(stateTopic)')...")
-let transport = try await ROS2Transport(
-    nodeName: "go2_observe", transport: .ddsMulticast(domainId: domainId))
+// --peer switches discovery from multicast to explicit unicast — a
+// diagnostic/fallback for networks where multicast isn't forwarded between
+// WiFi clients. --interface pins which local network interface CycloneDDS
+// binds to — a diagnostic/fallback for machines with multiple active
+// interfaces (VPNs, Docker/container bridges, etc.) where automatic
+// interface selection picks the wrong one. Both are independent of each
+// other and default to unchanged (automatic) behavior when omitted.
+let config: TransportConfig
+if peers.isEmpty && networkInterface == nil {
+    config = .ddsMulticast(domainId: domainId)
+    print("[go2-observe] connecting (multicast, domain \(domainId), topic '\(stateTopic)')...")
+} else if peers.isEmpty {
+    config = TransportConfig(type: .dds, domainId: domainId, ddsNetworkInterface: networkInterface)
+    print(
+        "[go2-observe] connecting (multicast, interface \(networkInterface!), "
+            + "domain \(domainId), topic '\(stateTopic)')...")
+} else {
+    let ddsPeers = peers.map { DDSPeer.peer(address: $0, domainId: domainId) }
+    config = TransportConfig(
+        type: .dds, domainId: domainId, ddsDiscoveryMode: .unicast, ddsUnicastPeers: ddsPeers,
+        ddsNetworkInterface: networkInterface)
+    print(
+        "[go2-observe] connecting (unicast to \(peers)"
+            + (networkInterface.map { ", interface \($0)" } ?? "")
+            + ", domain \(domainId), topic '\(stateTopic)')...")
+}
+let transport = try await ROS2Transport(nodeName: "go2_observe", transport: config)
 let states = try await transport.subscribe(LowState.self, topic: stateTopic)
 
 let adapter = Go2Adapter()
