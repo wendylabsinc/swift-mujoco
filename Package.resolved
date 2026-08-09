@@ -1,5 +1,5 @@
 {
-  "originHash" : "61a2ebd90dbb03909aeb7de9c25d75695bcedbc208b11719111d142a854e9436",
+  "originHash" : "89ed8018be0b86204ef085ee5a9aa89e78686d64e02bfa95417cc82c8e7dd88e",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -211,10 +211,9 @@
     {
       "identity" : "swift-ros2",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/youtalk/swift-ros2",
+      "location" : "https://github.com/Joannis/swift-ros2",
       "state" : {
-        "revision" : "ed83b55278c9a7c66ae934f266f5ec84284c57a7",
-        "version" : "1.3.0"
+        "revision" : "c17f74929d1debb1fe9c06ca24bbf3314944e271"
       }
     },
     {
