@@ -1,0 +1,130 @@
+syntax = "proto3";
+
+package world.v1;
+
+// SCHEMA_VERSION = 1
+//
+// Bump on ANY incompatible change. Each implementation hard-codes this
+// number and sends it in HelloRequest; the server rejects a mismatch with
+// FAILED_PRECONDITION rather than letting the two sides silently disagree
+// about the shape of the world.
+
+message Pose {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+  double qx = 4;
+  double qy = 5;
+  double qz = 6;
+  double qw = 7;
+}
+
+message Room {
+  string id = 1;
+  string label = 2;
+  Pose anchor = 3;
+  // The map epoch this anchor was captured in. If it is older than the
+  // snapshot's map_epoch, the anchor predates a SLAM map reset and its
+  // coordinates must be re-validated before use.
+  uint64 epoch = 4;
+}
+
+enum WaypointStatus {
+  WAYPOINT_STATUS_UNSPECIFIED = 0;
+  WAYPOINT_STATUS_PENDING = 1;
+  WAYPOINT_STATUS_REACHED = 2;
+  WAYPOINT_STATUS_FAILED = 3;
+}
+
+message Waypoint {
+  string id = 1;
+  string room_id = 2;
+  Pose pose = 3;
+  WaypointStatus status = 4;
+  uint64 epoch = 5;
+}
+
+message Session {
+  string id = 1;
+  repeated string visited_room_ids = 2;
+}
+
+message Snapshot {
+  uint64 snapshot_id = 1;
+  uint64 map_epoch = 2;
+  string map_frame_id = 3;
+  repeated Room rooms = 4;
+  repeated Waypoint waypoints = 5;
+  Session session = 6;
+}
+
+message UpsertRoom { Room room = 1; }
+message UpsertWaypoint { Waypoint waypoint = 1; }
+message SetWaypointStatus {
+  string waypoint_id = 1;
+  WaypointStatus status = 2;
+}
+message MarkRoomVisited { string room_id = 1; }
+message BumpMapEpoch { string map_frame_id = 1; }
+
+message Mutation {
+  oneof kind {
+    UpsertRoom upsert_room = 1;
+    UpsertWaypoint upsert_waypoint = 2;
+    SetWaypointStatus set_waypoint_status = 3;
+    MarkRoomVisited mark_room_visited = 4;
+    BumpMapEpoch bump_map_epoch = 5;
+  }
+}
+
+message Delta {
+  uint64 snapshot_id = 1;
+  Mutation mutation = 2;
+}
+
+message HelloRequest {
+  uint32 schema_version = 1;
+  string client_name = 2;
+}
+
+message HelloResponse {
+  uint32 schema_version = 1;
+  string server_name = 2;
+}
+
+message GetSnapshotRequest {}
+
+message SubscribeRequest {
+  // Resume after this snapshot_id. Zero means "send a full resync first".
+  uint64 from_snapshot_id = 1;
+}
+
+message SubscribeResponse {
+  oneof kind {
+    // Sent when from_snapshot_id is no longer replayable (or was zero).
+    // Replaces the client's entire state; deltas follow.
+    Snapshot resync = 1;
+    Delta delta = 2;
+  }
+}
+
+message ApplyRequest {
+  // Client-generated, stable across retries. The server dedupes on this
+  // in the same transaction as the mutation, so replaying a mutation
+  // after the client was killed mid-write is a no-op.
+  string mutation_id = 1;
+  Mutation mutation = 2;
+}
+
+message ApplyResponse {
+  uint64 snapshot_id = 1;
+  // True when this mutation_id had already been applied.
+  bool deduplicated = 2;
+}
+
+service World {
+  rpc Hello(HelloRequest) returns (HelloResponse);
+  rpc GetSnapshot(GetSnapshotRequest) returns (Snapshot);
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
+  rpc Apply(ApplyRequest) returns (ApplyResponse);
+}

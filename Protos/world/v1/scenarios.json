@@ -1,0 +1,275 @@
+[
+  {
+    "name": "apply-then-snapshot",
+    "steps": [
+      {
+        "op": "apply",
+        "mutationId": "m1",
+        "mutation": {
+          "upsertRoom": {
+            "room": {
+              "id": "kitchen",
+              "label": "Kitchen",
+              "anchor": { "x": 1.0, "y": 2.0, "z": 0.0, "qw": 1.0 },
+              "epoch": "0"
+            }
+          }
+        }
+      },
+      {
+        "op": "expectSnapshot",
+        "mapEpoch": "0",
+        "rooms": [{ "id": "kitchen", "label": "Kitchen", "epoch": "0" }],
+        "waypoints": [],
+        "visitedRoomIds": []
+      }
+    ]
+  },
+  {
+    "name": "replayed-mutation-id-is-a-noop",
+    "steps": [
+      {
+        "op": "apply",
+        "mutationId": "m1",
+        "mutation": {
+          "upsertRoom": {
+            "room": { "id": "hall", "label": "Hall", "epoch": "0" }
+          }
+        }
+      },
+      {
+        "op": "expectApply",
+        "mutationId": "m1",
+        "mutation": {
+          "upsertRoom": {
+            "room": { "id": "hall", "label": "RENAMED", "epoch": "0" }
+          }
+        },
+        "deduplicated": true
+      },
+      {
+        "op": "expectSnapshot",
+        "mapEpoch": "0",
+        "rooms": [{ "id": "hall", "label": "Hall", "epoch": "0" }],
+        "waypoints": [],
+        "visitedRoomIds": []
+      }
+    ]
+  },
+  {
+    "name": "distinct-mutation-ids-both-apply",
+    "steps": [
+      {
+        "op": "apply",
+        "mutationId": "m1",
+        "mutation": {
+          "upsertRoom": {
+            "room": { "id": "hall", "label": "Hall", "epoch": "0" }
+          }
+        }
+      },
+      {
+        "op": "expectApply",
+        "mutationId": "m2",
+        "mutation": {
+          "upsertRoom": {
+            "room": { "id": "hall", "label": "RENAMED", "epoch": "0" }
+          }
+        },
+        "deduplicated": false
+      },
+      {
+        "op": "expectSnapshot",
+        "mapEpoch": "0",
+        "rooms": [{ "id": "hall", "label": "RENAMED", "epoch": "0" }],
+        "waypoints": [],
+        "visitedRoomIds": []
+      }
+    ]
+  },
+  {
+    "name": "state-survives-restart",
+    "steps": [
+      {
+        "op": "apply",
+        "mutationId": "m1",
+        "mutation": {
+          "upsertRoom": {
+            "room": { "id": "lab", "label": "Lab", "epoch": "0" }
+          }
+        }
+      },
+      { "op": "restart" },
+      {
+        "op": "expectSnapshot",
+        "mapEpoch": "0",
+        "rooms": [{ "id": "lab", "label": "Lab", "epoch": "0" }],
+        "waypoints": [],
+        "visitedRoomIds": []
+      }
+    ]
+  },
+  {
+    "name": "dedupe-survives-restart",
+    "steps": [
+      {
+        "op": "apply",
+        "mutationId": "m1",
+        "mutation": {
+          "markRoomVisited": { "roomId": "lab" }
+        }
+      },
+      { "op": "restart" },
+      {
+        "op": "expectApply",
+        "mutationId": "m1",
+        "mutation": { "markRoomVisited": { "roomId": "lab" } },
+        "deduplicated": true
+      },
+      {
+        "op": "expectSnapshot",
+        "mapEpoch": "0",
+        "rooms": [],
+        "waypoints": [],
+        "visitedRoomIds": ["lab"]
+      }
+    ]
+  },
+  {
+    "name": "visited-room-ids-do-not-duplicate",
+    "steps": [
+      {
+        "op": "apply",
+        "mutationId": "m1",
+        "mutation": { "markRoomVisited": { "roomId": "den" } }
+      },
+      {
+        "op": "apply",
+        "mutationId": "m2",
+        "mutation": { "markRoomVisited": { "roomId": "den" } }
+      },
+      {
+        "op": "expectSnapshot",
+        "mapEpoch": "0",
+        "rooms": [],
+        "waypoints": [],
+        "visitedRoomIds": ["den"]
+      }
+    ]
+  },
+  {
+    "name": "epoch-bump-is-recorded",
+    "steps": [
+      {
+        "op": "apply",
+        "mutationId": "m1",
+        "mutation": {
+          "upsertRoom": {
+            "room": { "id": "den", "label": "Den", "epoch": "0" }
+          }
+        }
+      },
+      {
+        "op": "apply",
+        "mutationId": "m2",
+        "mutation": { "bumpMapEpoch": { "mapFrameId": "map_2" } }
+      },
+      {
+        "op": "expectSnapshot",
+        "mapEpoch": "1",
+        "rooms": [{ "id": "den", "label": "Den", "epoch": "0" }],
+        "waypoints": [],
+        "visitedRoomIds": []
+      }
+    ]
+  },
+  {
+    "name": "epoch-bump-survives-restart",
+    "steps": [
+      {
+        "op": "apply",
+        "mutationId": "m1",
+        "mutation": { "bumpMapEpoch": { "mapFrameId": "map_2" } }
+      },
+      {
+        "op": "apply",
+        "mutationId": "m2",
+        "mutation": { "bumpMapEpoch": { "mapFrameId": "map_3" } }
+      },
+      { "op": "restart" },
+      {
+        "op": "expectSnapshot",
+        "mapEpoch": "2",
+        "rooms": [],
+        "waypoints": [],
+        "visitedRoomIds": []
+      }
+    ]
+  },
+  {
+    "name": "waypoint-status-transitions",
+    "steps": [
+      {
+        "op": "apply",
+        "mutationId": "m1",
+        "mutation": {
+          "upsertWaypoint": {
+            "waypoint": {
+              "id": "w1",
+              "roomId": "kitchen",
+              "status": "WAYPOINT_STATUS_PENDING",
+              "epoch": "0"
+            }
+          }
+        }
+      },
+      {
+        "op": "apply",
+        "mutationId": "m2",
+        "mutation": {
+          "setWaypointStatus": {
+            "waypointId": "w1",
+            "status": "WAYPOINT_STATUS_REACHED"
+          }
+        }
+      },
+      { "op": "restart" },
+      {
+        "op": "expectSnapshot",
+        "mapEpoch": "0",
+        "rooms": [],
+        "waypoints": [
+          {
+            "id": "w1",
+            "roomId": "kitchen",
+            "status": "WAYPOINT_STATUS_REACHED",
+            "epoch": "0"
+          }
+        ],
+        "visitedRoomIds": []
+      }
+    ]
+  },
+  {
+    "name": "set-status-on-unknown-waypoint-is-ignored",
+    "steps": [
+      {
+        "op": "apply",
+        "mutationId": "m1",
+        "mutation": {
+          "setWaypointStatus": {
+            "waypointId": "ghost",
+            "status": "WAYPOINT_STATUS_REACHED"
+          }
+        }
+      },
+      {
+        "op": "expectSnapshot",
+        "mapEpoch": "0",
+        "rooms": [],
+        "waypoints": [],
+        "visitedRoomIds": []
+      }
+    ]
+  }
+]

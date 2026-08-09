@@ -383,13 +383,17 @@ Expected: PASS, printing `world.proto matches recorded hash (<hash>)`.
 - [ ] **Step 5: Prove it actually catches drift**
 
 Run:
+The proto is still untracked at this point, so `git checkout` cannot restore it —
+use a copy.
+
 ```bash
+cp Protos/world/v1/world.proto /tmp/world.proto.bak
 printf '\n// drift test\n' >> Protos/world/v1/world.proto
-./Scripts/check-proto-sha.sh || echo "correctly detected drift"
-git checkout Protos/world/v1/world.proto
+./Scripts/check-proto-sha.sh >/dev/null 2>&1 && echo "BAD: guard did not fire" || echo "correctly detected drift"
+cp /tmp/world.proto.bak Protos/world/v1/world.proto
 ./Scripts/check-proto-sha.sh
 ```
-Expected: the middle command prints `correctly detected drift`; the last passes again.
+Expected: `correctly detected drift`, then the last command passes again.
 
 - [ ] **Step 6: Commit**
 
