@@ -19,7 +19,16 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 var domainId: Int = 0
 var stateTopic = "lowstate"
 var commandTopic = "lowcmd"
-var confirmedRealMotion = false
+// Also checked via the CONFIRM_REAL_MOTION=1 environment variable (see
+// below) -- some container runtimes/orchestrators pass extra CLI args by
+// replacing the image's ENTRYPOINT outright rather than appending to it,
+// which would silently prevent --confirm-real-motion from ever reaching
+// this parser. An environment variable is a separate part of the
+// container's config and isn't subject to that failure mode. Either path
+// requires the SAME thing: a human supplying it live at each invocation,
+// not baked into the image -- do not set this as a standing default in any
+// Dockerfile/Stagefile/deployment manifest.
+var confirmedRealMotion = ProcessInfo.processInfo.environment["CONFIRM_REAL_MOTION"] == "1"
 var index = 0
 while index < arguments.count {
     switch arguments[index] {
@@ -37,8 +46,9 @@ while index < arguments.count {
 guard confirmedRealMotion else {
     print(
         "[go2-walk-policy-real] refusing to start: this executable commands the robot to walk "
-            + "autonomously. Re-run with --confirm-real-motion only when a human is present, the "
-            + "robot has clear space in front of it, and you are ready to intervene.")
+            + "autonomously. Re-run with --confirm-real-motion (or CONFIRM_REAL_MOTION=1 in the "
+            + "environment) only when a human is present, the robot has clear space in front of "
+            + "it, and you are ready to intervene.")
     exit(2)
 }
 
