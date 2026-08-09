@@ -1,4 +1,12 @@
 # Stagefile
+#
+# NOT currently used for deployment (the Dockerfile is) — kept for later per
+# explicit request. As written this is known-broken: libcyclonedds-dev is
+# unavailable via apt on jammy/arm64 (see the Dockerfile's own comment), and
+# the only wendy CLI branch with Stagefile support at all (unmerged jo/fast)
+# expects the file to be named build.stagefile.yaml, not Stagefile. Update
+# both before ever relying on this file. See docs/superpowers/plans/
+# 2026-08-08-go2-network-bridge.md Task 3 for the full history.
 version: 1
 stages:
   - name: bridge

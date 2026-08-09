@@ -24,7 +24,9 @@ while index < arguments.count {
     case "--topic-state": index += 1; if index < arguments.count { stateTopic = arguments[index] }
     case "--peer": index += 1; if index < arguments.count { peers.append(arguments[index]) }
     case "--interface": index += 1; if index < arguments.count { networkInterface = arguments[index] }
-    default: break
+    default:
+        print("[go2-observe] unknown argument: \(arguments[index])")
+        exit(2)
     }
     index += 1
 }

@@ -27,7 +27,9 @@ while index < arguments.count {
     case "--domain": index += 1; if index < arguments.count { domainId = Int(arguments[index]) ?? domainId }
     case "--wifi-peer": index += 1; if index < arguments.count { wifiPeers.append(arguments[index]) }
     case "--wifi-interface": index += 1; if index < arguments.count { wifiInterface = arguments[index] }
-    default: break
+    default:
+        print("[go2-network-bridge] unknown argument: \(arguments[index])")
+        exit(2)
     }
     index += 1
 }
