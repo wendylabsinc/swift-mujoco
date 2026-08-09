@@ -1,0 +1,72 @@
+{
+  "tensors": [
+    {
+      "layer": 0,
+      "kind": "weight",
+      "shape": [
+        512,
+        2102
+      ],
+      "offset": 0
+    },
+    {
+      "layer": 0,
+      "kind": "bias",
+      "shape": [
+        512
+      ],
+      "offset": 4304896
+    },
+    {
+      "layer": 1,
+      "kind": "weight",
+      "shape": [
+        256,
+        512
+      ],
+      "offset": 4306944
+    },
+    {
+      "layer": 1,
+      "kind": "bias",
+      "shape": [
+        256
+      ],
+      "offset": 4831232
+    },
+    {
+      "layer": 2,
+      "kind": "weight",
+      "shape": [
+        128,
+        256
+      ],
+      "offset": 4832256
+    },
+    {
+      "layer": 2,
+      "kind": "bias",
+      "shape": [
+        128
+      ],
+      "offset": 4963328
+    },
+    {
+      "layer": 3,
+      "kind": "weight",
+      "shape": [
+        12,
+        128
+      ],
+      "offset": 4963840
+    },
+    {
+      "layer": 3,
+      "kind": "bias",
+      "shape": [
+        12
+      ],
+      "offset": 4969984
+    }
+  ]
+}
