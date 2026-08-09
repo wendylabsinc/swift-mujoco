@@ -124,6 +124,12 @@ var targets: [Target] = [
         path: "Sources/go2-network-bridge"),
     .target(name: "Go2WalkPolicy", dependencies: ["RobotKit", "RobotKitGo2"]),
     .testTarget(name: "Go2WalkPolicyTests", dependencies: ["Go2WalkPolicy"]),
+    .target(
+        name: "Go2WalkPolicySim",
+        dependencies: ["Go2WalkPolicy", "RobotKit", "RobotKitGo2", "RobotKitSim", "MuJoCo"]),
+    .testTarget(name: "Go2WalkPolicySimTests", dependencies: ["Go2WalkPolicySim"]),
+    .executableTarget(
+        name: "Go2WalkPolicyDemo", dependencies: ["Go2WalkPolicySim"], path: "Sources/go2-walk-policy-demo"),
 ]
 
 var products: [Product] = [
@@ -141,6 +147,7 @@ var products: [Product] = [
     .executable(name: "go2-observe", targets: ["Go2Observe"]),
     .executable(name: "go2-hardware-bringup", targets: ["Go2HardwareBringup"]),
     .executable(name: "go2-network-bridge", targets: ["Go2NetworkBridge"]),
+    .executable(name: "go2-walk-policy-demo", targets: ["Go2WalkPolicyDemo"]),
 ]
 
 var dependencies: [Package.Dependency] = [
