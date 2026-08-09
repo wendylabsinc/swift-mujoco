@@ -15,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 COPY . /app/
-RUN swift build -c release --product go2-network-bridge
+RUN --mount=type=cache,target=/root/.swiftpm swift build -c release --product go2-network-bridge
 
 # --wifi-peer was previously set to a hardcoded, ephemeral DHCP IP as a
 # diagnostic workaround for a suspected WiFi-multicast-forwarding issue.

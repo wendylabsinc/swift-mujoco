@@ -1,0 +1,15 @@
+{
+  "appId": "sh.wendy.go2-network-bridge",
+  "platform": "linux",
+  "version": "0.1.0",
+  "entitlements": [
+    { "type": "network", "mode": "host" }
+  ],
+  "frameworks": {
+    "ros2": {
+      "domainId": 0,
+      "rmw": "cyclonedds",
+      "discoveryScope": "host"
+    }
+  }
+}

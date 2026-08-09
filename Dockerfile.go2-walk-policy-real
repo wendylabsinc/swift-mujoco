@@ -1,0 +1,27 @@
+# Dockerfile.go2-walk-policy-real
+#
+# Separate from the repo's default Dockerfile (which builds go2-network-bridge)
+# -- select this one explicitly with `wendy run --dockerfile Dockerfile.go2-walk-policy-real`.
+FROM swift:6.3-noble
+
+# cyclonedds-dev via apt on Ubuntu 24.04 ("noble") -- same package/base image
+# choice as go2-network-bridge's own Dockerfile, avoiding libcyclonedds-dev's
+# confirmed unavailability on jammy/arm64.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      cyclonedds-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY . /app/
+RUN swift build -c release --product go2-walk-policy-real
+
+# SAFETY: --confirm-real-motion is deliberately NOT baked in here. The
+# default invocation of this entrypoint refuses to command the robot and
+# exits (see go2-walk-policy-real's own confirmation-flag gate) -- the flag
+# must only ever be supplied live, by a present human, via
+# `wendy run --user-args --confirm-real-motion` (or an equivalent one-shot
+# invocation), never as a standing container default. Baking it in would
+# mean any restart-on-failure/restart-unless-stopped policy silently
+# re-arms autonomous walking on every crash-restart cycle -- exactly what
+# the confirmation gate exists to prevent.
+ENTRYPOINT ["/app/.build/release/go2-walk-policy-real"]
