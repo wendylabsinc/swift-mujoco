@@ -13,8 +13,10 @@ import Testing
         NSHomeDirectory() + "/.cache/mujoco_menagerie",
     ]
     guard let scene = Go2SimModel.resolveScene(searchDirs: searchDirs) else {
-        // Same skip convention as this repo's other Menagerie-dependent
-        // tests when the model isn't fetched in this environment.
+        // Same convention as Go2PolicyControllerTests.swift's
+        // Menagerie-dependent test: record a visible failure rather than
+        // silently reporting a pass with zero assertions executed.
+        Issue.record("Menagerie Go2 model not found in \(searchDirs) — fetch it per README before running this test")
         return
     }
     let modelXMLPath = try Go2SimModel.writeWrapper(besideScene: scene)
