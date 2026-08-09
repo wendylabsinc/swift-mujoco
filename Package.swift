@@ -122,6 +122,8 @@ var targets: [Target] = [
         name: "Go2NetworkBridge",
         dependencies: ["RobotKit", "RobotKitGo2", "RobotKitROS2"],
         path: "Sources/go2-network-bridge"),
+    .target(name: "Go2WalkPolicy", dependencies: ["RobotKit", "RobotKitGo2"]),
+    .testTarget(name: "Go2WalkPolicyTests", dependencies: ["Go2WalkPolicy"]),
 ]
 
 var products: [Product] = [
