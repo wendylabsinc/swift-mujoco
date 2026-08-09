@@ -9,9 +9,9 @@ public enum Go2WalkPolicyGaitClock {
     /// FL, FR, RL, RR order (`Go2JointMap.mujocoOrder`'s leg order).
     public static func footPhases(elapsedSeconds: Double, gaitFrequencyHz: Float) -> [Float] {
         let gaitIndex = Float((elapsedSeconds * Double(gaitFrequencyHz)).truncatingRemainder(dividingBy: 1.0))
-        let phase: Float = Go2WalkPolicyGaitCommand.raw[5]
-        let offset: Float = Go2WalkPolicyGaitCommand.raw[6]
-        let bound: Float = Go2WalkPolicyGaitCommand.raw[7]
+        let phase: Float = Go2WalkPolicyGaitCommand.phase
+        let offset: Float = Go2WalkPolicyGaitCommand.offset
+        let bound: Float = Go2WalkPolicyGaitCommand.bound
         func wrap(_ x: Float) -> Float {
             let w = x.truncatingRemainder(dividingBy: 1.0)
             return w < 0 ? w + 1 : w

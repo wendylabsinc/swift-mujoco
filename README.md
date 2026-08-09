@@ -96,6 +96,18 @@ constrains Apple platforms, and Linux is where this actually deploys.
   it unmodified onto WiFi, so off-robot tooling like `go2-observe` can see it.
   No `LowCmd` code path exists in this binary, in either direction. See
   [Hardware bring-up (Go2)](#hardware-bring-up-go2) below.
+- `go2-walk-policy-demo` — runs the ported `walk-these-ways-go2` locomotion
+  policy (see `Go2WalkPolicy`) against `Go2Simulator` in sim and prints the
+  forward displacement/fall outcome; a human-watchable counterpart to the
+  automated `Go2WalkPolicySimRunnerTests` proof that the port walks forward
+  ≥1m without falling. Unconditional — no MLX dependency.
+- `go2-walk-policy-real` — runs the same ported policy against a real (or
+  loopback) Go2 over DDS, reusing `go2-hardware-bringup`'s soft-start ramp,
+  joint-limit clamp, and watchdog, plus a policy-specific fall detector. A
+  new capability class (autonomous walking commands, not a fixed stand
+  pose) — refuses to publish any `LowCmd` without an explicit
+  `--confirm-real-motion` flag. Only ever run under the supervised
+  checklist: [`docs/go2-walk-policy-real-checklist.md`](docs/go2-walk-policy-real-checklist.md).
 
 ### Sensors
 

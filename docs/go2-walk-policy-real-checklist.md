@@ -22,11 +22,39 @@ run it without every item below confirmed.
 5. **Run go2-observe first** (read-only) to confirm LowState is flowing
    before ever running this tool.
 6. Only once 1-5 are confirmed: run
-   `swift run go2-walk-policy-real --confirm-real-motion`, watch the robot
-   (not just the terminal) continuously, and be ready to Ctrl-C or hit
-   the physical e-stop at the first sign of instability.
+   `swift run -c release go2-walk-policy-real --confirm-real-motion`, watch
+   the robot (not just the terminal) continuously, and be ready to Ctrl-C or
+   hit the physical e-stop at the first sign of instability.
+   **Use a release build, not a debug build** — the Swift-side network
+   forward pass measures ~18ms/step in debug vs. ~4ms/step in release,
+   against a policy trained at 50Hz (a 20ms control period); a debug build
+   cannot keep up with the control rate this policy expects.
 7. Record the outcome (distance walked, whether it fell, anything
    unexpected) back into this plan's ledger / a follow-up note — this
    first real run is exactly the kind of result that should inform
    whether kp/kd tuning or further work is needed before treating this as
    done.
+
+## What to expect on a detected fall
+
+When the fall detector triggers, `go2-walk-policy-real` **stops publishing
+entirely** — it does not send one final zero-torque (or any other) command.
+This is the same "no final command sent" e-stop philosophy
+`go2-hardware-bringup` already uses, applied here to a fall trigger instead
+of Ctrl-C. Practically: the robot will **hold its last commanded joint
+targets** (whatever position the walking gait was mid-stride at, not
+necessarily a stand pose) until the robot's own firmware command-timeout
+takes over — it will not go limp or actively command zero torque. Be
+prepared for the robot to stay in a walking/mid-stride pose briefly after a
+detected fall, not fall over as a rag doll.
+
+## Note on `LowState` reuse between control ticks
+
+The main control loop (inherited from `go2-hardware-bringup`) reuses
+whatever `LowState` `latestState` currently holds on each tick rather than
+blocking for a guaranteed-fresh reading. The watchdog still stops the run if
+`LowState` goes fully stale (250ms with no update), but if updates merely
+*slow down* without crossing that threshold, the same reading could be used
+to compute more than one consecutive control tick. This is informational
+only — a known, pre-existing characteristic of the shared control-loop
+pattern, not something this checklist asks you to fix.

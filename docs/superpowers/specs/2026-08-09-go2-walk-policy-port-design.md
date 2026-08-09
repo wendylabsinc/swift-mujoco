@@ -77,7 +77,7 @@ real-world sim-to-real pedigree).
   boundary.
 - **Default eval command** (`scripts/play.py`): the shipped default gait is
   **"pronking"** (`[0,0,0]` phase/offset/bound), which does not translate
-  to forward walking — this port uses **"trotting"** (`[0, 0.5, 0]`)
+  to forward walking — this port uses **"trotting"** (`[0.5, 0, 0]`)
   instead, at `x_vel_cmd = 1.5`, matching the repo's own eval magnitude.
 - **Known fidelity gap**: this checkpoint was trained with
   `control_type = "actuator_net"` (a learned motor-dynamics model), and the
@@ -139,10 +139,16 @@ reinventing it:
   (which is state-only and WiFi-only by design; extending it for `LowCmd`
   was explicitly deferred in its own spec).
 - A new fall/instability detector (base orientation threshold from
-  `LowState`'s IMU: trigger if `|roll|` or `|pitch|` exceeds 45°, a
-  conservative default well short of vertical) that force-stops to a safe
-  zero-torque state on trigger — same "no final command sent" e-stop
-  philosophy as the existing bring-up tool.
+  `LowState`'s IMU, via the projected-gravity vector the observation already
+  computes: trigger when the base's tilt from vertical exceeds 45°, i.e.
+  `-projectedGravity.z < cos(45°)` — a conservative default well short of
+  vertical, and intentionally simpler than tracking roll/pitch separately)
+  that, on trigger, **stops publishing commands entirely** rather than
+  sending an explicit final command — same "no final command sent" e-stop
+  philosophy as the existing bring-up tool. This means the robot holds
+  whatever it was last commanded to (a walking/mid-stride target, not
+  necessarily a stand pose) until the robot's own firmware command-timeout
+  takes over, rather than actively commanding a zero-torque state.
 - **Hard, non-negotiable requirement**: the executable refuses to publish
   any `LowCmd` unless launched with an explicit confirmation flag (e.g.
   `--confirm-real-motion`), and the actual first real run against the

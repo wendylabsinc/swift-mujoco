@@ -17,7 +17,7 @@ public enum Go2WalkPolicyObservationBuilder {
             .map { ($0 - $1) * obsScaleDofPos }
         let jointVelScaled = jointVelocities.map { $0 * obsScaleDofVel }
         let clockInputs = Go2WalkPolicyGaitClock.clockInputs(
-            elapsedSeconds: elapsedSeconds, gaitFrequencyHz: Go2WalkPolicyGaitCommand.raw[4])
+            elapsedSeconds: elapsedSeconds, gaitFrequencyHz: Go2WalkPolicyGaitCommand.gaitFrequencyHz)
 
         var step: [Float] = []
         step.reserveCapacity(Go2WalkPolicyObservationHistory.stepDimension)

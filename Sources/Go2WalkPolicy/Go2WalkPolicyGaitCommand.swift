@@ -33,4 +33,14 @@ public enum Go2WalkPolicyGaitCommand {
 
     /// `raw * scale`, ready to be concatenated into the observation vector.
     public static var scaled: [Float] { zip(raw, scale).map(*) }
+
+    /// Named accessors for the indices callers actually read directly,
+    /// instead of inlining `raw[4]`/`raw[5]`/`raw[6]`/`raw[7]` magic indices
+    /// at each call site (`Go2WalkPolicyGaitClock`,
+    /// `Go2WalkPolicyObservationBuilder`). Names match this file's own
+    /// table comment above.
+    public static var gaitFrequencyHz: Float { raw[4] }
+    public static var phase: Float { raw[5] }
+    public static var offset: Float { raw[6] }
+    public static var bound: Float { raw[7] }
 }

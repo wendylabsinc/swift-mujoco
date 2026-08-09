@@ -5,7 +5,7 @@ into a portable fixture (JSON manifest + raw float32 binary blob) that the
 Swift port loads directly, with no PyTorch dependency at runtime.
 
 Usage:
-    python3 scripts/extract_go2_walk_policy.py \
+    python3 Scripts/extract_go2_walk_policy.py \
         --actor /tmp/go2-walk-policy-checkpoint/body_latest.jit \
         --adaptation /tmp/go2-walk-policy-checkpoint/adaptation_module_latest.jit \
         --out-dir Tests/Go2WalkPolicyTests/Fixtures/go2-walk-policy
