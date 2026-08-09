@@ -1,6 +1,7 @@
 // Sources/Go2WalkPolicySim/Go2WalkPolicySimRunner.swift
 import Foundation
 import Go2WalkPolicy
+import RobotKit
 import RobotKitGo2
 import RobotKitSim
 
@@ -16,10 +17,17 @@ public struct Go2WalkPolicySimResult {
 /// boundary explicitly at each read/write, since the policy's native order
 /// (mujocoOrder) differs from `Go2Simulator`'s wire-format order
 /// (unitreeOrder, matching real `LowState`/`LowCmd`).
+///
+/// Commands go through `Go2Adapter.lowCmd(from:)` -- the same single place
+/// vendor semantics live for `go2-walk-policy-real` -- rather than
+/// hand-building a `LowCmd`, so this sim proof is exercised against the
+/// same `JointLimitClamp`-gated command stream real hardware would see,
+/// not an ungated shortcut that happens to also drive the simulator.
 public final class Go2WalkPolicySimRunner {
     private let simulator: Go2Simulator
     private let network: Go2WalkPolicyNetwork
-    private static let controlPeriodSeconds = 0.02  // 50 Hz, matches Go2Simulator.controlDecimation
+    private let adapter = Go2Adapter()
+    private static let controlPeriodSeconds = Go2WalkPolicyAction.controlPeriodSeconds
 
     public init(modelXMLPath: String) throws {
         simulator = try Go2Simulator(modelXMLPath: modelXMLPath)
@@ -94,15 +102,16 @@ public final class Go2WalkPolicySimRunner {
             let clipped = Go2WalkPolicyAction.clipped(rawActions)
             let mujocoTargets = Go2WalkPolicyAction.jointTargets(clippedActions: clipped)
             let unitreeTargets = Go2WalkPolicyJointOrder.toUnitreeOrder(mujocoTargets)
+                .map { Double($0) }
+            let clampedTargets = JointLimitClamp.clamp(unitreeTargets)
 
-            var cmd = LowCmd()
-            cmd.head = [0xFE, 0xEF]
-            for c in 0..<12 {
-                cmd.motorCmd[c].q = unitreeTargets[c]
-                cmd.motorCmd[c].kp = 22
-                cmd.motorCmd[c].kd = 0.5
+            let targets = clampedTargets.map {
+                JointTarget(
+                    position: $0, kp: Go2WalkPolicyAction.pdGainKp, kd: Go2WalkPolicyAction.pdGainKd)
             }
-            cmd.crc = UnitreeCRC.crc(for: cmd)
+            let command = RobotCommand(
+                stamp: RobotTime(seconds: Double(step) * Self.controlPeriodSeconds), joints: targets)
+            let cmd = adapter.lowCmd(from: command)
             simulator.applyLowCmd(cmd)
             for _ in 0..<Go2Simulator.controlDecimation {
                 simulator.step()

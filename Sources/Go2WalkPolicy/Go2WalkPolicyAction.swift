@@ -6,6 +6,15 @@ public enum Go2WalkPolicyAction {
     public static let clipMagnitude: Float = 10.0
     public static let scale: Float = 0.25
     public static let hipScaleReduction: Float = 0.5
+    /// This checkpoint's own PD gains (see the design spec's "known fidelity
+    /// gap" note on `control_type = "actuator_net"` vs. plain PD control).
+    /// Shared by `Go2WalkPolicySimRunner` and `go2-walk-policy-real` so the
+    /// two command paths can't silently drift apart.
+    public static let pdGainKp: Double = 22
+    public static let pdGainKd: Double = 0.5
+    /// 50 Hz -- the control rate this policy was trained at. Shared by
+    /// `Go2WalkPolicySimRunner` and `go2-walk-policy-real`.
+    public static let controlPeriodSeconds: Double = 0.02
     /// FL_hip, FR_hip, RL_hip, RR_hip — indices 0, 3, 6, 9 in mujocoOrder.
     public static let hipIndices: Set<Int> = [0, 3, 6, 9]
     /// FL_hip, FL_thigh, FL_calf, FR_hip, FR_thigh, FR_calf, RL_hip,

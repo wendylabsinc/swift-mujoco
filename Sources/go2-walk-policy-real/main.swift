@@ -44,11 +44,12 @@ guard confirmedRealMotion else {
 
 let rampDuration = 3.0
 let startKp = 2.0
-let targetKp = 22.0  // matches the ported policy's own PD gain, not go2-hardware-bringup's 20.0
-let kd = 0.5
+// matches the ported policy's own PD gain, not go2-hardware-bringup's 20.0
+let targetKp = Go2WalkPolicyAction.pdGainKp
+let kd = Go2WalkPolicyAction.pdGainKd
 let watchdogTimeout = 0.25
 let connectDeadline = 10.0
-let controlPeriodSeconds = 0.02  // 50 Hz, matches the policy's trained control rate
+let controlPeriodSeconds = Go2WalkPolicyAction.controlPeriodSeconds  // 50 Hz, the policy's trained control rate
 
 let monotonicClock = ContinuousClock()
 let monotonicClockStart = monotonicClock.now
