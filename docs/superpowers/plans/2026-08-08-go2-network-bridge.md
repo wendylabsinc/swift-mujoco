@@ -4,9 +4,9 @@
 
 **Goal:** Relay real `LowState` telemetry from the Go2's native DDS network (reachable only via `woof.local`'s Ethernet link to the robot) onto the WiFi-reachable network, so existing macOS tooling (`go2-observe`, `go2-hardware-bringup`) can finally see genuine robot state.
 
-**Architecture:** A new Swift executable, `go2-network-bridge`, opens two `ROS2Transport` instances in one process — one pinned to the robot's Ethernet interface, one on the default (WiFi-reachable) interface — and relays `LowState` unmodified from one to the other. Deployed to `woof.local` as a standalone WendyOS app (Stagefile + `wendy.json`, `frameworks.ros2` with host-scope discovery).
+**Architecture:** A new Swift executable, `go2-network-bridge`, opens two `ROS2Transport` instances in one process — one pinned to the robot's Ethernet interface, one on the default (WiFi-reachable) interface — and relays `LowState` unmodified from one to the other. Deployed to `woof.local` as a standalone WendyOS app (Dockerfile + `wendy.json`, `frameworks.ros2` with host-scope discovery — see Task 3 for why a Dockerfile, not a Stagefile, despite this environment's general preference for the latter).
 
-**Tech Stack:** Swift 6.3, existing `RobotKit`/`RobotKitGo2`/`RobotKitROS2` (already proven on Linux ARM64 in this repo's own CI), WendyOS `frameworks.ros2` + host-network entitlement, a Stagefile (not a Dockerfile — Stagefiles build/run substantially faster in this deployment setup).
+**Tech Stack:** Swift 6.3, existing `RobotKit`/`RobotKitGo2`/`RobotKitROS2` (already proven on Linux ARM64 in this repo's own CI), WendyOS `frameworks.ros2` + host-network entitlement, a Dockerfile (a Stagefile was attempted first per this environment's general preference, but confirmed non-viable — see Task 3).
 
 ## Global Constraints
 
@@ -263,7 +263,7 @@ git commit -m "feat: add go2-network-bridge, a state-only relay between the robo
 ### Task 3: Package, deploy, and verify against the real robot
 
 **Files:**
-- Create: `Stagefile` (repo root)
+- Create: `Dockerfile` (repo root)
 - Create: `wendy.json` (repo root)
 
 **Interfaces:**
@@ -272,33 +272,44 @@ git commit -m "feat: add go2-network-bridge, a state-only relay between the robo
 
 This is the first task that touches the real robot's companion computer. Treat deployment actions with the same care as any other real-infrastructure change: confirm success before declaring the task done, and don't leave the device with a half-deployed or crashed app.
 
-- [ ] **Step 1: Write the `Stagefile`**
+**A Stagefile was the original plan, but real deployment confirmed it doesn't work here — use a Dockerfile instead.** Two real, confirmed facts (not assumptions) changed the original design: (1) Stagefile support does not exist in any released `wendy` CLI as of 2026-08-08 — only an unmerged branch (`jo/fast` of `~/git/wendy/wendyos`) has it, and using unreleased tooling for a real device deployment was judged not worth the risk; (2) even setting that aside, a real build attempt against `woof.local`'s actual architecture confirmed `libcyclonedds-dev` is completely unavailable via apt on arm64/jammy (`E: Unable to locate package libcyclonedds-dev` after a clean `apt-get update`) — not the occasional flakiness CI's amd64 runners see, a hard absence. Stagefile's `install.apt` has no raw-shell fallback mechanism to express "apt, then build from source if that fails" (a deliberate design property — see `~/git/wendy/wendyos/specs/stagefile-dsl-gaps.md`), so this path was a dead end regardless of which CLI binary was used. A plain Dockerfile, mirroring this repo's own CI fallback for exactly this dependency (`.github/workflows/ci.yml`'s "Install CycloneDDS for swift-ros2" step), is the correct, unblocked path — `wendy run` auto-detects either shape.
 
-```yaml
-# Stagefile
-version: 1
-stages:
-  - name: bridge
-    from: swift:6.3-jammy
-    install:
-      apt:
-        packages: [libcyclonedds-dev]
-    copy:
-      - from: local
-        paths: [.]
-        dest: /app/
-    build:
-      lang: swift
-      product: go2-network-bridge
-    entrypoint:
-      exec: [/app/.build/release/go2-network-bridge, --robot-interface, enP8p1s0]
+- [ ] **Step 1: Write the `Dockerfile`**
+
+```dockerfile
+# Dockerfile
+FROM swift:6.3-jammy
+
+# libcyclonedds-dev is unavailable via apt on arm64/jammy (confirmed
+# 2026-08-08 against a real build: "E: Unable to locate package
+# libcyclonedds-dev" after a clean apt-get update) — this repo's own CI
+# hits the same gap on some runners and falls back to building from
+# source at the same pinned version (.github/workflows/ci.yml's "Install
+# CycloneDDS for swift-ros2" step); mirrored here exactly, unconditionally
+# (no apt attempt first, since it's confirmed absent on this architecture).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      cmake git build-essential \
+ && rm -rf /var/lib/apt/lists/* \
+ && git clone --depth 1 --branch 0.10.5 https://github.com/eclipse-cyclonedds/cyclonedds /tmp/cyclonedds \
+ && cmake -S /tmp/cyclonedds -B /tmp/cyclonedds/build \
+      -DENABLE_SHM=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DDSPERF=OFF \
+ && cmake --build /tmp/cyclonedds/build --target install \
+ && ldconfig \
+ && rm -rf /tmp/cyclonedds
+
+WORKDIR /app
+COPY . /app/
+RUN swift build -c release --product go2-network-bridge
+
+ENTRYPOINT ["/app/.build/release/go2-network-bridge", "--robot-interface", "enP8p1s0"]
 ```
 
 Notes for whoever runs this step:
 - `swift:6.3-jammy` matches this repo's own CI Swift version (6.3) and `woof.local`'s actual OS (Ubuntu 22.04 "jammy"), not just an assumed-compatible tag.
-- `libcyclonedds-dev` mirrors this repo's own CI dependency (`.github/workflows/ci.yml`'s "Install CycloneDDS for swift-ros2" step) — CI's *first* attempt is exactly `apt-get install -y libcyclonedds-dev`, with a from-source fallback only if that fails. Stagefile's `install.apt` has no raw-shell fallback mechanism (a deliberate design property — see `~/git/wendy/wendyos/specs/stagefile-dsl-gaps.md`), so if this specific package is unavailable via apt on the `swift:6.3-jammy` base image, this step will fail loudly at build time in Step 3 below — that failure is the real, immediate signal, not a silent problem discovered later. If it does fail, the fallback is a plain `Dockerfile` for just this one service (`wendy run` auto-detects either shape), building CycloneDDS from source the way CI's fallback does — a deliberate, disclosed deviation from the Stagefile default, not a silent one.
-- `build.product: go2-network-bridge` (compiling to `swift build -c release --product go2-network-bridge`) scopes the build to just this one target, avoiding an attempt to build this package's other, heavier targets (MuJoCo-touching ones) that this deployment doesn't need.
-- `entrypoint.exec` hardcodes `--robot-interface enP8p1s0` since that's `woof.local`'s actual, already-confirmed Ethernet interface name to the robot (confirmed via `wendy device shell` earlier: `enP8p1s0`, `192.168.123.18/24`) — this is deployment-specific configuration for this one device, not a general-purpose default, which is exactly why the executable itself (Task 2) requires it as an explicit argument rather than defaulting to it.
+- The CycloneDDS build is unconditional (not `if ! apt-get install ...; then ... fi` like CI's amd64 fallback) since it's already confirmed absent on this architecture — no point attempting and failing the apt install first.
+- `swift build -c release --product go2-network-bridge` scopes the build to just this one target, avoiding an attempt to build this package's other, heavier targets (MuJoCo-touching ones) that this deployment doesn't need.
+- The entrypoint hardcodes `--robot-interface enP8p1s0` since that's `woof.local`'s actual, already-confirmed Ethernet interface name to the robot (confirmed via `wendy device shell` earlier: `enP8p1s0`, `192.168.123.18/24`) — this is deployment-specific configuration for this one device, not a general-purpose default, which is exactly why the executable itself (Task 2) requires it as an explicit argument rather than defaulting to it.
+- Use the stable, released `wendy` CLI for this deployment (not the experimental `wendyg`/`jo/fast` build) — Dockerfile auto-detection is a long-established, always-supported path that doesn't need the unmerged Stagefile branch.
 
 - [ ] **Step 2: Write `wendy.json`**
 
@@ -340,7 +351,7 @@ Expected: `wendy.json is valid.` If not, the error message names exactly what's 
 wendy run --device woof.local --detach
 ```
 
-Expected: the Stagefile builds successfully (watch for the `libcyclonedds-dev` install step specifically, per Step 1's note above) and the app starts on `woof.local`. Confirm it's actually running:
+Expected: the Dockerfile builds successfully (the CycloneDDS-from-source step takes a few minutes — this is expected, not a hang) and the app starts on `woof.local`. Confirm it's actually running:
 
 ```bash
 wendy device apps list --device woof.local
@@ -376,6 +387,6 @@ pkill -9 -f "go2-observe"
 - [ ] **Step 6: Commit**
 
 ```bash
-git add Stagefile wendy.json
+git add Dockerfile wendy.json
 git commit -m "feat: deploy go2-network-bridge to woof.local as a standalone WendyOS app"
 ```
