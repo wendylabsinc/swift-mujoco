@@ -399,9 +399,15 @@ export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
 swift run go2-observe
 ```
 
-Expected: real, changing joint/quat/contact output — the exact thing that failed twice earlier this session (40+ seconds of silence on domain 0). If `go2-observe` still sees nothing after a reasonable wait (30-60 seconds), check, in order: `wendy device apps list --device woof.local` (is the bridge still running?), `wendy device logs sh.wendy.go2-network-bridge --device woof.local` (any publish-failure or startup-error lines from Task 2's own logging?), and whether `woof.local`'s WiFi interface is genuinely reachable from this Mac right now (`ping woof.local`).
+Expected: real, changing joint/quat/contact output. If `go2-observe` still sees nothing after a reasonable wait (30-60 seconds), check, in order: `wendy device apps list --device woof.local` (is the bridge still running?), `wendy device logs sh.wendy.go2-network-bridge --device woof.local` (any publish-failure or startup-error lines from Task 2's own logging?), and whether `woof.local`'s WiFi interface is genuinely reachable from this Mac right now (`ping woof.local`).
 
-Stop the observation once confirmed:
+**Outcome on this attempt (2026-08-08/09): the bridge itself is confirmed working; the receiving side on this specific development Mac was not.** `wendy device logs` independently confirmed the bridge continuously relaying real `LowState` (500,000+ messages, zero publish errors) over an extended window. `go2-observe`, however, received nothing across many attempts, including with `--peer`/`--interface` flags (added during this troubleshooting — see below) explicitly pinning unicast discovery and the WiFi interface on both the bridge and the receiver. Ruled out along the way: macOS application firewall (confirmed disabled), basic network reachability (a raw UDP packet sent from `woof.local` to this Mac via `nc`/`/dev/udp` was received cleanly), and stale competing `go2-observe` processes from earlier attempts (cleaned up, retested clean). This Mac has an unusually large number of active virtual/bridge network interfaces (Docker, OrbStack, VPN-style bridges — six-plus, per `ifconfig`) beyond the real WiFi one, which is the leading remaining theory, but this was not conclusively confirmed — doing so would need packet-level capture (`tcpdump`), which requires `sudo` not available in this session. Paused here per explicit user direction, treating the deployed, verified-working bridge as the core deliverable; the reception gap is most likely local to this specific development machine's networking, not a flaw in the deployed bridge, robot, or `woof.local` companion computer.
+
+Two new, permanent diagnostic capabilities came out of this troubleshooting (kept, not reverted, since they're independently useful beyond this one debugging session):
+- `go2-network-bridge`: `--wifi-peer <ip>` (switches the WiFi-side transport from multicast to explicit unicast) and `--wifi-interface <name>` (pins which local interface CycloneDDS binds to on the WiFi side).
+- `go2-observe`: `--peer <ip>` (same unicast switch) and `--interface <name>` (same interface pin).
+
+Stop the observation once confirmed (or once done troubleshooting):
 
 ```bash
 # Ctrl-C, or if it doesn't respond promptly (a known, pre-existing
@@ -412,6 +418,6 @@ pkill -9 -f "go2-observe"
 - [ ] **Step 7: Commit**
 
 ```bash
-git add Dockerfile Stagefile wendy.json
+git add Dockerfile Stagefile wendy.json Sources/go2-network-bridge/main.swift Sources/go2-observe/main.swift
 git commit -m "feat: deploy go2-network-bridge to woof.local as a standalone WendyOS app"
 ```

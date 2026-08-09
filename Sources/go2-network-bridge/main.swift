@@ -17,12 +17,16 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 var robotInterface: String?
 var stateTopic = "lowstate"
 var domainId = 0
+var wifiPeers: [String] = []
+var wifiInterface: String?
 var index = 0
 while index < arguments.count {
     switch arguments[index] {
     case "--robot-interface": index += 1; if index < arguments.count { robotInterface = arguments[index] }
     case "--topic-state": index += 1; if index < arguments.count { stateTopic = arguments[index] }
     case "--domain": index += 1; if index < arguments.count { domainId = Int(arguments[index]) ?? domainId }
+    case "--wifi-peer": index += 1; if index < arguments.count { wifiPeers.append(arguments[index]) }
+    case "--wifi-interface": index += 1; if index < arguments.count { wifiInterface = arguments[index] }
     default: break
     }
     index += 1
@@ -31,7 +35,8 @@ while index < arguments.count {
 guard let robotInterface else {
     print(
         "[go2-network-bridge] --robot-interface is required (e.g. --robot-interface enP8p1s0). "
-            + "Usage: go2-network-bridge --robot-interface <name> [--topic-state lowstate] [--domain 0]")
+            + "Usage: go2-network-bridge --robot-interface <name> [--topic-state lowstate] [--domain 0] "
+            + "[--wifi-peer <ip> ...]")
     exit(2)
 }
 
@@ -39,8 +44,30 @@ print("[go2-network-bridge] robot side: interface \(robotInterface), domain \(do
 let robotSideConfig = TransportConfig(type: .dds, domainId: domainId, ddsNetworkInterface: robotInterface)
 let robotSide = try await ROS2Transport(nodeName: "go2_bridge_robot", transport: robotSideConfig)
 
-print("[go2-network-bridge] wifi side: default interface, domain \(domainId), topic '\(stateTopic)'")
-let wifiSide = try await ROS2Transport(nodeName: "go2_bridge_wifi", transport: .ddsMulticast(domainId: domainId))
+// --wifi-peer switches WiFi-side discovery from multicast to explicit
+// unicast — a diagnostic/fallback for networks where multicast isn't
+// forwarded between WiFi clients (a well-known, common limitation of
+// consumer/prosumer access points; swift-ros2's own DDSDiscoveryMode docs
+// call this out explicitly). --wifi-interface pins which local interface
+// CycloneDDS binds to on this side — a diagnostic/fallback for hosts with
+// multiple active interfaces where automatic selection picks the wrong
+// one. Both are independent and default to unchanged (automatic) behavior.
+let wifiSideConfig: TransportConfig
+if wifiPeers.isEmpty {
+    wifiSideConfig = TransportConfig(type: .dds, domainId: domainId, ddsNetworkInterface: wifiInterface)
+    print(
+        "[go2-network-bridge] wifi side: interface \(wifiInterface ?? "default"), multicast, "
+            + "domain \(domainId), topic '\(stateTopic)'")
+} else {
+    let peers = wifiPeers.map { DDSPeer.peer(address: $0, domainId: domainId) }
+    wifiSideConfig = TransportConfig(
+        type: .dds, domainId: domainId, ddsDiscoveryMode: .unicast, ddsUnicastPeers: peers,
+        ddsNetworkInterface: wifiInterface)
+    print(
+        "[go2-network-bridge] wifi side: interface \(wifiInterface ?? "default"), unicast to \(wifiPeers), "
+            + "domain \(domainId), topic '\(stateTopic)'")
+}
+let wifiSide = try await ROS2Transport(nodeName: "go2_bridge_wifi", transport: wifiSideConfig)
 
 let states = try await robotSide.subscribe(LowState.self, topic: stateTopic)
 

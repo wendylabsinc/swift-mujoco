@@ -1,0 +1,17 @@
+# Stagefile
+version: 1
+stages:
+  - name: bridge
+    from: swift:6.3-jammy
+    install:
+      apt:
+        packages: [libcyclonedds-dev]
+    copy:
+      - from: local
+        paths: [.]
+        dest: /app/
+    build:
+      lang: swift
+      product: go2-network-bridge
+    entrypoint:
+      exec: [/app/.build/release/go2-network-bridge, --robot-interface, enP8p1s0]
