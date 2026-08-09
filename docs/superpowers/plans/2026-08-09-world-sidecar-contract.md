@@ -15,7 +15,8 @@
 - Real deployments use `Dockerfile`, never `Stagefile` — Stagefile support does not exist in any released `wendy` CLI.
 - Runtime paths are fixed: unix socket `/world/world.sock`, SQLite `/world/world.db`.
 - Proto package is `world.v1`. Schema version constant starts at `1` and is bumped on **any** incompatible change.
-- Spike device is `wendyos-jolly-auk.local` — a plain WendyOS box, NOT the Go2 (`woof.local`). No robot motion is involved anywhere in this plan.
+- Spike device is `wendy-studio-jetson-agx-orin.local` ("Agx Thor") — an ARM64 Jetson, NOT the Go2 (`woof.local`). No robot motion is involved anywhere in this plan.
+- The released `wendy` CLI could not authenticate on this machine (see the spike README). Commands below were run with the locally-built dev binary at `~/git/wendy/wendyos/go/bin/wendy`. Substitute whichever binary authenticates.
 - All work happens in the `world-sidecar` branch of `swift-mujoco`, worktree at `.worktrees/world-sidecar`.
 
 ---
@@ -35,7 +36,7 @@ Proves both open questions from the spec. Everything downstream assumes this pas
 - Consumes: nothing.
 - Produces: a recorded yes/no answer in `Spikes/world-volume/README.md` for (a) cross-app persist sharing, (b) unix socket connectable across containers, (c) `wendy run --prefix <dir>` deploying from a subdirectory. Task 2 onward assume all three are "yes".
 
-- [ ] **Step 1: Write the server app**
+- [x] **Step 1: Write the server app**
 
 `Spikes/world-volume/server/wendy.json`:
 
@@ -62,7 +63,7 @@ CMD ["sh", "-c", "\
   socat UNIX-LISTEN:/world/world.sock,fork SYSTEM:'echo pong-from-server'"]
 ```
 
-- [ ] **Step 2: Write the client app**
+- [x] **Step 2: Write the client app**
 
 `Spikes/world-volume/client/wendy.json` — note the identical persist `name`, different `appId`:
 
@@ -95,21 +96,21 @@ CMD ["sh", "-c", "\
   echo 'RESULT: socket never appeared'; exit 1"]
 ```
 
-- [ ] **Step 3: Deploy the server via `--prefix`**
+- [x] **Step 3: Deploy the server via `--prefix`**
 
 Run:
 ```bash
 wendy run --prefix Spikes/world-volume/server \
-  --device wendyos-jolly-auk.local --detach -y
+  --device wendy-studio-jetson-agx-orin.local --detach -y
 ```
 Expected: build succeeds and the container starts. If `--prefix` cannot resolve the Dockerfile or build context, record that failure — it is finding (c).
 
-- [ ] **Step 4: Run the client and read the verdict**
+- [x] **Step 4: Run the client and read the verdict**
 
 Run:
 ```bash
 wendy run --prefix Spikes/world-volume/client \
-  --device wendyos-jolly-auk.local -y
+  --device wendy-studio-jetson-agx-orin.local -y
 ```
 
 Expected output contains, in order:
@@ -118,19 +119,27 @@ Expected output contains, in order:
 
 Any other `RESULT:` line, or `MISSING: volume is NOT shared`, is a failed spike.
 
-- [ ] **Step 5: Record findings**
+- [x] **Step 5: Record findings**
 
 Write `Spikes/world-volume/README.md` stating what was run, the exact device, the CLI version (`wendy --version`), and a yes/no for each of (a), (b), (c) — with the observed output pasted in. If any answer is "no", stop the plan here and report; the gRPC-over-unix-socket transport is not viable as designed.
 
-- [ ] **Step 6: Tear down the spike apps**
+- [x] **Step 6: Tear down the spike apps**
 
 Run:
+`device apps remove` prompts on a TTY and has no `-y`; use `--force`.
+`--delete-volumes` also drops the `world-spike` volume, which nothing else uses.
+
 ```bash
-wendy device apps remove sh.wendy.world-spike-client --device wendyos-jolly-auk.local -y
-wendy device apps remove sh.wendy.world-spike-server --device wendyos-jolly-auk.local -y
+D=wendy-studio-jetson-agx-orin.local
+wendy device apps remove sh.wendy.world-spike-client --device $D --force --cleanup --delete-volumes
+wendy device apps remove sh.wendy.world-spike-server --device $D --force --cleanup --delete-volumes
 ```
 
-- [ ] **Step 7: Commit**
+Note the client exits 0 on success and the default restart policy restarts it,
+so it will show as `CRASH_LOOPING` with `exitCode: 0` until removed. That is
+expected, not a failure.
+
+- [x] **Step 7: Commit**
 
 ```bash
 git add Spikes/world-volume
