@@ -263,7 +263,8 @@ git commit -m "feat: add go2-network-bridge, a state-only relay between the robo
 ### Task 3: Package, deploy, and verify against the real robot
 
 **Files:**
-- Create: `Dockerfile` (repo root)
+- Create: `Dockerfile` (repo root) — the actual, working deployment artifact.
+- Create: `Stagefile` (repo root) — kept for later, not currently used for deployment (see below for why). Harmless to keep alongside the Dockerfile: the stable `wendy` CLI used for this deployment has no concept of a `Stagefile` at all, so it's simply an inert file to it, not a competing build path it might auto-detect instead.
 - Create: `wendy.json` (repo root)
 
 **Interfaces:**
@@ -272,9 +273,33 @@ git commit -m "feat: add go2-network-bridge, a state-only relay between the robo
 
 This is the first task that touches the real robot's companion computer. Treat deployment actions with the same care as any other real-infrastructure change: confirm success before declaring the task done, and don't leave the device with a half-deployed or crashed app.
 
-**A Stagefile was the original plan, but real deployment confirmed it doesn't work here — use a Dockerfile instead.** Two real, confirmed facts (not assumptions) changed the original design: (1) Stagefile support does not exist in any released `wendy` CLI as of 2026-08-08 — only an unmerged branch (`jo/fast` of `~/git/wendy/wendyos`) has it, and using unreleased tooling for a real device deployment was judged not worth the risk; (2) even setting that aside, a real build attempt against `woof.local`'s actual architecture confirmed `libcyclonedds-dev` is completely unavailable via apt on arm64/jammy (`E: Unable to locate package libcyclonedds-dev` after a clean `apt-get update`) — not the occasional flakiness CI's amd64 runners see, a hard absence. Stagefile's `install.apt` has no raw-shell fallback mechanism to express "apt, then build from source if that fails" (a deliberate design property — see `~/git/wendy/wendyos/specs/stagefile-dsl-gaps.md`), so this path was a dead end regardless of which CLI binary was used. A plain Dockerfile, mirroring this repo's own CI fallback for exactly this dependency (`.github/workflows/ci.yml`'s "Install CycloneDDS for swift-ros2" step), is the correct, unblocked path — `wendy run` auto-detects either shape.
+**A Stagefile was the original plan, but real deployment confirmed it doesn't work here — deploy with a Dockerfile instead, keeping the Stagefile in the repo for when it becomes viable.** Two real, confirmed facts (not assumptions) changed the original design: (1) Stagefile support does not exist in any released `wendy` CLI as of 2026-08-08 — only an unmerged branch (`jo/fast` of `~/git/wendy/wendyos`) has it, and using unreleased tooling for a real device deployment was judged not worth the risk; (2) even setting that aside, a real build attempt against `woof.local`'s actual architecture confirmed `libcyclonedds-dev` is completely unavailable via apt on arm64/jammy (`E: Unable to locate package libcyclonedds-dev` after a clean `apt-get update`) — not the occasional flakiness CI's amd64 runners see, a hard absence. Stagefile's `install.apt` has no raw-shell fallback mechanism to express "apt, then build from source if that fails" (a deliberate design property — see `~/git/wendy/wendyos/specs/stagefile-dsl-gaps.md`), so this path was a dead end regardless of which CLI binary was used. A plain Dockerfile, mirroring this repo's own CI fallback for exactly this dependency (`.github/workflows/ci.yml`'s "Install CycloneDDS for swift-ros2" step), is the correct, unblocked path — `wendy run` auto-detects either shape.
 
-- [ ] **Step 1: Write the `Dockerfile`**
+Both files are written and committed: the `Stagefile` as originally designed (unmodified — it may become viable once Stagefile support ships in a released CLI and/or a working CycloneDDS install path for arm64/jammy is found; at that point it's ready to use, not something to reconstruct from scratch), and the `Dockerfile` as the actual active deployment artifact.
+
+- [ ] **Step 1: Write the `Stagefile`** (kept for later — write it exactly as below, but it is not what gets deployed in this task)
+
+```yaml
+# Stagefile
+version: 1
+stages:
+  - name: bridge
+    from: swift:6.3-jammy
+    install:
+      apt:
+        packages: [libcyclonedds-dev]
+    copy:
+      - from: local
+        paths: [.]
+        dest: /app/
+    build:
+      lang: swift
+      product: go2-network-bridge
+    entrypoint:
+      exec: [/app/.build/release/go2-network-bridge, --robot-interface, enP8p1s0]
+```
+
+- [ ] **Step 2: Write the `Dockerfile`** (this is the file actually used for deployment)
 
 ```dockerfile
 # Dockerfile
@@ -311,7 +336,7 @@ Notes for whoever runs this step:
 - The entrypoint hardcodes `--robot-interface enP8p1s0` since that's `woof.local`'s actual, already-confirmed Ethernet interface name to the robot (confirmed via `wendy device shell` earlier: `enP8p1s0`, `192.168.123.18/24`) — this is deployment-specific configuration for this one device, not a general-purpose default, which is exactly why the executable itself (Task 2) requires it as an explicit argument rather than defaulting to it.
 - Use the stable, released `wendy` CLI for this deployment (not the experimental `wendyg`/`jo/fast` build) — Dockerfile auto-detection is a long-established, always-supported path that doesn't need the unmerged Stagefile branch.
 
-- [ ] **Step 2: Write `wendy.json`**
+- [ ] **Step 3: Write `wendy.json`**
 
 ```json
 {
@@ -335,9 +360,9 @@ Notes:
 - `"mode": "host"` (not just a bare `{"type": "network"}`) is required — this shares the container's network namespace with the device host, which is what lets the robot-side transport actually reach the real `enP8p1s0` interface rather than being confined to a container-private network.
 - `"discoveryScope": "host"` is required alongside it: `frameworks.ros2` defaults to `"discoveryScope": "app"`, which restricts DDS discovery to this app's own group (via an injected `ROS_LOCALHOST_ONLY=1`) — the opposite of what this relay needs, since it must reach real host network interfaces, not just other containers in its own app group. (Confirmed via `wendy json schema` against `wendy` CLI `2026.08.07-174446` or later — an older CLI, e.g. `2026.07.27`, does not have this field in its schema at all; update the CLI first if `wendy json schema`'s `frameworks.ros2` doesn't list `discoveryScope`.)
 - `domainId: 0` is set explicitly rather than omitted — `frameworks.ros2` auto-derives a domain from a hash of `appId` when `domainId` is omitted, which would silently put this app on some domain other than 0, breaking compatibility with `go2-observe`'s and `go2-hardware-bringup`'s own domain-0 default.
-- `rmw: "cyclonedds"` matches the CycloneDDS dependency already installed in the Stagefile and used throughout this repo's own DDS stack.
+- `rmw: "cyclonedds"` matches the CycloneDDS dependency already installed in the Dockerfile and used throughout this repo's own DDS stack.
 
-- [ ] **Step 3: Validate the manifest**
+- [ ] **Step 4: Validate the manifest**
 
 ```bash
 wendy json validate
@@ -345,7 +370,7 @@ wendy json validate
 
 Expected: `wendy.json is valid.` If not, the error message names exactly what's wrong (per this CLI's own established error-message quality) — fix it before proceeding.
 
-- [ ] **Step 4: Build and deploy to the real robot**
+- [ ] **Step 5: Build and deploy to the real robot**
 
 ```bash
 wendy run --device woof.local --detach
@@ -363,9 +388,9 @@ Expected: `sh.wendy.go2-network-bridge` listed with `runningState: RUNNING`. If 
 wendy device logs sh.wendy.go2-network-bridge --device woof.local
 ```
 
-Do not proceed to Step 5 with a crashed or absent app — fix the deployment first.
+Do not proceed to Step 6 with a crashed or absent app — fix the deployment first.
 
-- [ ] **Step 5: The real acceptance test — confirm `go2-observe` now sees real state**
+- [ ] **Step 6: The real acceptance test — confirm `go2-observe` now sees real state**
 
 This is the actual point of this whole plan. From this Mac (not `woof.local`):
 
@@ -384,9 +409,9 @@ Stop the observation once confirmed:
 pkill -9 -f "go2-observe"
 ```
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
-git add Dockerfile wendy.json
+git add Dockerfile Stagefile wendy.json
 git commit -m "feat: deploy go2-network-bridge to woof.local as a standalone WendyOS app"
 ```
