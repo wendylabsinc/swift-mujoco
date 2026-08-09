@@ -1,0 +1,214 @@
+// Sources/go2-walk-policy-real/main.swift
+import Dispatch
+import Foundation
+import Go2WalkPolicy
+import RobotKit
+import RobotKitGo2
+import RobotKitROS2
+import SwiftROS2
+
+// Runs the ported walk-these-ways-go2 policy against the real robot. This
+// is a NEW capability class (autonomous walking commands, not a fixed
+// stand pose) -- it refuses to publish any LowCmd without an explicit
+// --confirm-real-motion flag, on top of go2-hardware-bringup's existing
+// safety layers (soft-start ramp, joint-limit clamp, watchdog, no-final-
+// command e-stop on SIGINT), plus a fall detector this policy specifically
+// needs (a stand pose can't fall over the way a walking gait can).
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+var domainId: Int = 0
+var stateTopic = "lowstate"
+var commandTopic = "lowcmd"
+var confirmedRealMotion = false
+var index = 0
+while index < arguments.count {
+    switch arguments[index] {
+    case "--domain": index += 1; if index < arguments.count { domainId = Int(arguments[index]) ?? domainId }
+    case "--topic-state": index += 1; if index < arguments.count { stateTopic = arguments[index] }
+    case "--topic-command": index += 1; if index < arguments.count { commandTopic = arguments[index] }
+    case "--confirm-real-motion": confirmedRealMotion = true
+    default:
+        print("[go2-walk-policy-real] unknown argument: \(arguments[index])")
+        exit(2)
+    }
+    index += 1
+}
+
+guard confirmedRealMotion else {
+    print(
+        "[go2-walk-policy-real] refusing to start: this executable commands the robot to walk "
+            + "autonomously. Re-run with --confirm-real-motion only when a human is present, the "
+            + "robot has clear space in front of it, and you are ready to intervene.")
+    exit(2)
+}
+
+let rampDuration = 3.0
+let startKp = 2.0
+let targetKp = 22.0  // matches the ported policy's own PD gain, not go2-hardware-bringup's 20.0
+let kd = 0.5
+let watchdogTimeout = 0.25
+let connectDeadline = 10.0
+let controlPeriodSeconds = 0.02  // 50 Hz, matches the policy's trained control rate
+
+let monotonicClock = ContinuousClock()
+let monotonicClockStart = monotonicClock.now
+func monotonicSeconds() -> Double {
+    let elapsed = monotonicClock.now - monotonicClockStart
+    return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+}
+
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.lock(); value = true; lock.unlock() }
+    func isSet() -> Bool { lock.lock(); defer { lock.unlock() }; return value }
+}
+let stopFlag = StopFlag()
+
+signal(SIGINT, SIG_IGN)
+let sigintSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+sigintSource.setEventHandler {
+    print("\n[go2-walk-policy-real] Ctrl-C received — stopping.")
+    stopFlag.set()
+}
+sigintSource.resume()
+
+print("[go2-walk-policy-real] connecting (domain \(domainId))...")
+let transport = try await ROS2Transport(
+    nodeName: "go2_walk_policy_real", transport: .ddsMulticast(domainId: domainId))
+let states = try await transport.subscribe(LowState.self, topic: stateTopic)
+
+actor LatestState {
+    private var value: LowState?
+    func store(_ state: LowState) { value = state }
+    func current() -> LowState? { value }
+}
+let latestState = LatestState()
+let adapter = Go2Adapter()
+let watchdog = Watchdog(timeout: watchdogTimeout, now: monotonicSeconds)
+// Resolved the same way as Task 4's Go2WalkPolicySimRunner.fixturesDirectory():
+// relative to this source file, up to the repo root, then into the checked-in
+// fixtures. Valid both for a plain source checkout and for a container image
+// built with `COPY . /app/` (go2-network-bridge's Dockerfile pattern), since
+// the relative layout is preserved either way.
+let fixturesDirectory = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .appendingPathComponent("Tests/Go2WalkPolicyTests/Fixtures/go2-walk-policy")
+let network = try Go2WalkPolicyNetwork.load(fixturesDirectory: fixturesDirectory)
+
+let readerTask = Task {
+    for await state in states {
+        watchdog.heartbeat()
+        await latestState.store(state)
+    }
+}
+
+print("[go2-walk-policy-real] waiting for LowState — Ctrl-C to stop at any time.")
+
+var history = Go2WalkPolicyObservationHistory()
+var lastClipped = [Float](repeating: 0, count: 12)
+var secondToLastClipped = [Float](repeating: 0, count: 12)
+var ramp: SoftStartRamp?
+var rampStart: Double?
+var episodeStart: Double?
+let connectStart = monotonicSeconds()
+var consecutivePublishFailures = 0
+let maxConsecutivePublishFailures = 25
+
+while !stopFlag.isSet() {
+    guard let state = await latestState.current() else {
+        if monotonicSeconds() - connectStart > connectDeadline {
+            print("[go2-walk-policy-real] never received a LowState within \(Int(connectDeadline))s.")
+            break
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        continue
+    }
+    if watchdog.isStale {
+        print("[go2-walk-policy-real] LowState went stale mid-run — stopping.")
+        break
+    }
+
+    let now = monotonicSeconds()
+    let observation = adapter.observation(from: state, stamp: RobotTime(seconds: now))
+    let orientation = observation.imu.orientation
+    let gravity = projectedGravity(orientation: orientation)
+
+    if Go2WalkPolicyFallDetector.isFallen(projectedGravity: gravity) {
+        print("[go2-walk-policy-real] fall detected (orientation past 45 degrees) — stopping.")
+        break
+    }
+
+    let activeRamp: SoftStartRamp
+    if let existing = ramp {
+        activeRamp = existing
+    } else {
+        let startPose = observation.joints.map(\.position)  // unitree order
+        activeRamp = SoftStartRamp(
+            startPose: startPose,
+            targetPose: Go2WalkPolicyJointOrder.toUnitreeOrder(Go2WalkPolicyAction.defaultJointPositions)
+                .map { Double($0) },
+            rampDuration: rampDuration, startKp: startKp, targetKp: targetKp, kd: kd)
+        ramp = activeRamp
+        print("[go2-walk-policy-real] ramping to the policy's default pose over \(rampDuration)s.")
+    }
+
+    let elapsed = rampStart.map { now - $0 } ?? 0
+    let positions: [Double]
+    let kp: Double
+    if elapsed < rampDuration {
+        (positions, kp) = activeRamp.command(elapsed: elapsed)
+    } else {
+        // Ramp complete -- hand control to the policy.
+        if episodeStart == nil { episodeStart = now }
+        let unitreeQ = observation.joints.map { Float($0.position) }
+        let unitreeDq = observation.joints.map { Float($0.velocity) }
+        let mujocoQ = Go2WalkPolicyJointOrder.toMujocoOrder(unitreeQ)
+        let mujocoDq = Go2WalkPolicyJointOrder.toMujocoOrder(unitreeDq)
+
+        let step = Go2WalkPolicyObservationBuilder.buildStep(
+            projectedGravity: gravity, jointPositions: mujocoQ, jointVelocities: mujocoDq,
+            lastClippedAction: lastClipped, secondToLastClippedAction: secondToLastClipped,
+            elapsedSeconds: now - (episodeStart ?? now))
+        history.append(step)
+
+        let rawActions = network.act(observationHistory: history.flattened)
+        let clipped = Go2WalkPolicyAction.clipped(rawActions)
+        let mujocoTargets = Go2WalkPolicyAction.jointTargets(clippedActions: clipped)
+        let unitreeTargets = Go2WalkPolicyJointOrder.toUnitreeOrder(mujocoTargets).map { Double($0) }
+
+        secondToLastClipped = lastClipped
+        lastClipped = clipped
+        positions = unitreeTargets
+        kp = targetKp
+    }
+
+    let clampedPositions = JointLimitClamp.clamp(positions)
+    let targets = clampedPositions.map { JointTarget(position: $0, kp: kp, kd: kd) }
+    let command = RobotCommand(stamp: RobotTime(seconds: now), joints: targets)
+    let lowCmd = adapter.lowCmd(from: command)
+    do {
+        try await transport.publish(lowCmd, topic: commandTopic)
+        consecutivePublishFailures = 0
+        if rampStart == nil {
+            rampStart = now
+            print("[go2-walk-policy-real] first publish succeeded — ramp clock started.")
+        }
+    } catch {
+        consecutivePublishFailures += 1
+        if consecutivePublishFailures == 1 {
+            print("[go2-walk-policy-real] publish to \(commandTopic) failed: \(error)")
+        }
+        if consecutivePublishFailures >= maxConsecutivePublishFailures {
+            print("[go2-walk-policy-real] too many consecutive publish failures — giving up.")
+            break
+        }
+    }
+    try? await Task.sleep(for: .seconds(controlPeriodSeconds))
+}
+
+readerTask.cancel()
+print("[go2-walk-policy-real] stopped publishing. Exiting.")
+await transport.shutdown()
