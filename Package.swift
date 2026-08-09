@@ -134,6 +134,13 @@ var targets: [Target] = [
         name: "Go2WalkPolicyReal",
         dependencies: ["Go2WalkPolicy", "RobotKit", "RobotKitGo2", "RobotKitROS2"],
         path: "Sources/go2-walk-policy-real"),
+    // The world sidecar's durable store. Deliberately depends on nothing but
+    // SQLite: no gRPC, no ROS 2, no clock. Everything the server layer needs
+    // to be correct about — idempotent replay, restart survival, map epochs —
+    // is decided here, where it can be tested without a device.
+    .systemLibrary(name: "CSQLite", path: "Sources/CSQLite"),
+    .target(name: "WorldStoreCore", dependencies: ["CSQLite"]),
+    .testTarget(name: "WorldStoreCoreTests", dependencies: ["WorldStoreCore"]),
 ]
 
 var products: [Product] = [
