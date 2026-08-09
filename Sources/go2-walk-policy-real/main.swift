@@ -107,6 +107,25 @@ let readerTask = Task {
 
 print("[go2-walk-policy-real] waiting for LowState — Ctrl-C to stop at any time.")
 
+/// Returns every joint in `pose` that isn't a finite value within
+/// `JointLimitClamp.limits`' range for its index, with why. Used only to
+/// validate the ramp's very first target — the measured starting pose —
+/// before it's ever trusted, since `JointLimitClamp.clamp` deliberately
+/// pulls out-of-range values back into range rather than flag them, which
+/// would otherwise let a garbage first reading (wrong topic, partial init,
+/// an all-zero `motorState`) be silently accepted as the ramp's origin.
+/// Mirrors go2-hardware-bringup's identical check.
+func invalidStartPoseJoints(_ pose: [Double]) -> [(index: Int, position: Double, reason: String)] {
+    zip(pose, JointLimitClamp.limits).enumerated().compactMap { index, pair in
+        let (position, limit) = pair
+        guard position.isFinite else { return (index, position, "not finite") }
+        guard position >= limit.min && position <= limit.max else {
+            return (index, position, "outside [\(limit.min), \(limit.max)]")
+        }
+        return nil
+    }
+}
+
 var history = Go2WalkPolicyObservationHistory()
 var lastClipped = [Float](repeating: 0, count: 12)
 var secondToLastClipped = [Float](repeating: 0, count: 12)
@@ -146,6 +165,16 @@ while !stopFlag.isSet() {
         activeRamp = existing
     } else {
         let startPose = observation.joints.map(\.position)  // unitree order
+        let invalidJoints = invalidStartPoseJoints(startPose)
+        guard invalidJoints.isEmpty else {
+            print(
+                "[go2-walk-policy-real] measured starting pose failed validation — refusing to "
+                    + "start the ramp. No command will be sent.")
+            for joint in invalidJoints {
+                print("  joint \(joint.index): \(joint.position) (\(joint.reason))")
+            }
+            break
+        }
         activeRamp = SoftStartRamp(
             startPose: startPose,
             targetPose: Go2WalkPolicyJointOrder.toUnitreeOrder(Go2WalkPolicyAction.defaultJointPositions)
