@@ -119,9 +119,12 @@ than silently assumed correct:
   entire relay logic described above, plus CLI argument parsing
   (`--robot-interface` required, `--topic-state` optional override
   defaulting to `lowstate`).
-- **Dockerfile** — Ubuntu 22.04 arm64 (matching `woof.local` exactly), Swift
-  6.3, `libcyclonedds-dev` (mirroring this repo's own CI dependency setup
-  exactly), copies this repo in, builds the `go2-network-bridge` product.
+- **Stagefile** (not a Dockerfile — Stagefiles build and run substantially
+  faster in this deployment setup, and are the established preference for
+  any new container in this environment) — Ubuntu 22.04 arm64 (matching
+  `woof.local` exactly), Swift 6.3, `libcyclonedds-dev` (mirroring this
+  repo's own CI dependency setup exactly), copies this repo in, builds the
+  `go2-network-bridge` product.
 - **`wendy.json`** — scaffolded via `wendy init`, with the `frameworks.ros2`
   block added.
 
