@@ -1,0 +1,8 @@
+{
+  "appId": "sh.wendy.world-spike-server",
+  "platform": "linux",
+  "version": "0.1.0",
+  "entitlements": [
+    { "type": "persist", "name": "world-spike", "path": "/world" }
+  ]
+}
