@@ -102,6 +102,13 @@ public final class Go2Simulator {
     /// directly rather than through `lowState()`/`Go2Adapter`.
     public var baseHeight: Double { data.qpos(at: baseQposAdr + 2) }
 
+    /// The base's X/Y position in world coordinates — the free joint's
+    /// qpos x/y. Training-only concern (forward-displacement measurement),
+    /// same category as `baseHeight`/`upright` immediately above.
+    public var baseHorizontalPosition: (x: Double, y: Double) {
+        (data.qpos(at: baseQposAdr + 0), data.qpos(at: baseQposAdr + 1))
+    }
+
     /// 1.0 when perfectly upright, falling toward 0 (and below) as the base
     /// tips over — the local +z axis rotated into world by the base's
     /// orientation, dotted with world +z. Training-only concern (fall
