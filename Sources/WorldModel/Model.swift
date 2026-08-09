@@ -133,7 +133,7 @@ public struct ApplyResult: Sendable, Equatable {
 public struct WorldStoreError: Error, CustomStringConvertible {
     public let description: String
 
-    init(_ description: String) {
+    public init(_ description: String) {
         self.description = description
     }
 }

@@ -139,8 +139,56 @@ var targets: [Target] = [
     // to be correct about — idempotent replay, restart survival, map epochs —
     // is decided here, where it can be tested without a device.
     .systemLibrary(name: "CSQLite", path: "Sources/CSQLite"),
-    .target(name: "WorldStoreCore", dependencies: ["CSQLite"]),
-    .testTarget(name: "WorldStoreCoreTests", dependencies: ["WorldStoreCore"]),
+    // The domain model lives apart from the store so the client can speak it
+    // without linking SQLite: RobotKitWorld needs Room and Waypoint, not a
+    // database.
+    .target(name: "WorldModel"),
+    .target(name: "WorldStoreCore", dependencies: ["WorldModel", "CSQLite"]),
+    .testTarget(name: "WorldStoreCoreTests", dependencies: ["WorldStoreCore", "WorldModel"]),
+    // Generated from Protos/world/v1/world.proto. Checked in rather than
+    // produced by a build plugin so the drift guard has a file to hash and so
+    // building needs no protoc. Regenerate with Scripts/generate-protos.sh.
+    .target(
+        name: "WorldProtos",
+        dependencies: [
+            "WorldModel",
+            .product(name: "GRPCCore", package: "grpc-swift-2"),
+            .product(name: "GRPCProtobuf", package: "grpc-swift-protobuf"),
+            .product(name: "SwiftProtobuf", package: "swift-protobuf"),
+        ]),
+    .target(
+        name: "RobotKitWorld",
+        dependencies: [
+            "WorldModel", "WorldProtos",
+            .product(name: "GRPCCore", package: "grpc-swift-2"),
+            .product(name: "GRPCNIOTransportHTTP2", package: "grpc-swift-nio-transport"),
+        ]),
+    // Server logic lives in a library and the executable stays thin, matching
+    // this repo's WorldSimServerCore / wendy-worldsim-server split — it is what
+    // lets the integration tests drive a real server in-process.
+    .target(
+        name: "WorldServerCore",
+        dependencies: [
+            "WorldStoreCore", "WorldProtos",
+            .product(name: "GRPCCore", package: "grpc-swift-2"),
+            .product(name: "GRPCNIOTransportHTTP2", package: "grpc-swift-nio-transport"),
+        ]),
+    .executableTarget(
+        name: "WendyWorldServer",
+        dependencies: [
+            "WorldServerCore", "WorldStoreCore", "WorldProtos",
+            .product(name: "GRPCCore", package: "grpc-swift-2"),
+            .product(name: "GRPCNIOTransportHTTP2", package: "grpc-swift-nio-transport"),
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Sources/wendy-world-server"),
+    .testTarget(
+        name: "RobotKitWorldTests",
+        dependencies: [
+            "RobotKitWorld", "WorldServerCore", "WorldStoreCore", "WorldProtos", "WorldModel",
+            .product(name: "GRPCCore", package: "grpc-swift-2"),
+            .product(name: "GRPCNIOTransportHTTP2", package: "grpc-swift-nio-transport"),
+        ]),
 ]
 
 var products: [Product] = [
@@ -179,6 +227,15 @@ var dependencies: [Package.Dependency] = [
     // WiFi. See https://github.com/Joannis/swift-ros2/tree/fix/process-global-domain-interface-isolation.
     // Revert to the upstream `from:` once the fix is released.
     .package(url: "https://github.com/Joannis/swift-ros2", revision: "c17f74929d1debb1fe9c06ca24bbf3314944e271"),
+    // The world sidecar's transport. Generated code needs GRPCCore +
+    // GRPCProtobuf + SwiftProtobuf; the NIO transport supplies the unix-domain
+    // socket server and client, which is the whole point — the sidecar is
+    // reached over a socket on a shared persist volume, never over the network.
+    .package(url: "https://github.com/grpc/grpc-swift-2.git", from: "2.0.0"),
+    .package(url: "https://github.com/grpc/grpc-swift-protobuf.git", from: "2.0.0"),
+    .package(url: "https://github.com/grpc/grpc-swift-nio-transport.git", from: "2.0.0"),
+    .package(url: "https://github.com/apple/swift-protobuf.git", from: "1.28.0"),
+    .package(url: "https://github.com/apple/swift-log.git", from: "1.5.0"),
 ]
 
 // The MLX-backed RL demo is opt-in via `MUJOCO_RL_DEMO=1`, NOT `#if os(macOS)`.

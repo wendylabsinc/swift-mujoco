@@ -1,5 +1,7 @@
 import CSQLite
 
+@_exported import WorldModel
+
 /// SQLite-backed durable world state.
 ///
 /// The two properties everything else depends on:
