@@ -485,17 +485,19 @@ git commit -m "feat: add Go2WalkPolicyNetwork, verified against the PyTorch refe
 - Create: `Sources/Go2WalkPolicy/Go2WalkPolicyGaitCommand.swift`
 - Create: `Sources/Go2WalkPolicy/Go2WalkPolicyGaitClock.swift`
 - Create: `Sources/Go2WalkPolicy/Go2WalkPolicyAction.swift`
+- Create: `Sources/Go2WalkPolicy/Go2WalkPolicyJointOrder.swift`
 - Create: `Sources/Go2WalkPolicy/Go2WalkPolicyQuat.swift`
 - Create: `Sources/Go2WalkPolicy/Go2WalkPolicyObservationBuilder.swift`
 - Create: `Sources/Go2WalkPolicy/Go2WalkPolicyFallDetector.swift`
 - Test: `Tests/Go2WalkPolicyTests/Go2WalkPolicyObservationHistoryTests.swift`
 - Test: `Tests/Go2WalkPolicyTests/Go2WalkPolicyGaitClockTests.swift`
 - Test: `Tests/Go2WalkPolicyTests/Go2WalkPolicyActionTests.swift`
+- Test: `Tests/Go2WalkPolicyTests/Go2WalkPolicyJointOrderTests.swift`
 - Test: `Tests/Go2WalkPolicyTests/Go2WalkPolicyQuatTests.swift`
 
 **Interfaces:**
 - Consumes: nothing from Task 2 directly (these are independent pure functions/types that Task 4 and Task 5 compose together with `Go2WalkPolicyNetwork`).
-- Produces: `Go2WalkPolicyObservationHistory` (ring buffer, `init()`, `mutating func append(_:)`, `var flattened: [Float]`), `Go2WalkPolicyGaitCommand.scaled: [Float]` (15-dim), `Go2WalkPolicyGaitClock.footPhases(elapsedSeconds:gaitFrequencyHz:) -> [Float]` (4-dim, FL/FR/RL/RR order), `Go2WalkPolicyAction.clipped(_:) -> [Float]` and `.jointTargets(clippedActions:) -> [Float]` (both 12-dim, `Go2JointMap.mujocoOrder`), `projectGravityIntoBodyFrame(orientation:) -> (Double, Double, Double)`, `Go2WalkPolicyObservationBuilder.buildStep(...) -> [Float]` (70-dim), `Go2WalkPolicyFallDetector.isFallen(projectedGravity:) -> Bool`. Tasks 4 and 5 consume all of these.
+- Produces: `Go2WalkPolicyObservationHistory` (ring buffer, `init()`, `mutating func append(_:)`, `var flattened: [Float]`), `Go2WalkPolicyGaitCommand.scaled: [Float]` (15-dim), `Go2WalkPolicyGaitClock.footPhases(elapsedSeconds:gaitFrequencyHz:) -> [Float]` (4-dim, FL/FR/RL/RR order), `Go2WalkPolicyAction.clipped(_:) -> [Float]` and `.jointTargets(clippedActions:) -> [Float]` (both 12-dim, `Go2JointMap.mujocoOrder`), `Go2WalkPolicyJointOrder.toUnitreeOrder(_:)`/`.toMujocoOrder(_:)` (generic 12-element permutation between the two joint orders), `projectedGravity(orientation:) -> (Double, Double, Double)`, `Go2WalkPolicyObservationBuilder.buildStep(...) -> [Float]` (70-dim), `Go2WalkPolicyFallDetector.isFallen(projectedGravity:) -> Bool`. Tasks 4 and 5 consume all of these — in particular, both MUST use `Go2WalkPolicyJointOrder` for every mujocoOrder/unitreeOrder conversion rather than inlining their own index permutations.
 
 - [ ] **Step 1: Write the observation history ring buffer with its test**
 
@@ -744,7 +746,65 @@ import Testing
 
 Run: `swift test --filter Go2WalkPolicyActionTests` — expected PASS.
 
-- [ ] **Step 4: Write the portable quaternion/projected-gravity helper, with a test**
+- [ ] **Step 4: Write the shared mujocoOrder/unitreeOrder conversion utility, with a test**
+
+Tasks 4 and 5 both need to convert 12-element joint arrays between `Go2JointMap.mujocoOrder` (the policy's native order) and `Go2JointMap.unitreeOrder` (everything else in this repo). Getting the permutation direction backwards is an easy, silent mistake (it happened twice while writing this plan, caught only by careful manual re-derivation) — implement it once here, tested against the actual name arrays (not hand-derived indices), so Tasks 4 and 5 consume a single correct implementation instead of each re-deriving the same tricky logic inline.
+
+```swift
+// Sources/Go2WalkPolicy/Go2WalkPolicyJointOrder.swift
+import RobotKitGo2
+
+/// Converts 12-element joint arrays between `Go2JointMap.mujocoOrder` (the
+/// ported policy's native order) and `Go2JointMap.unitreeOrder` (everything
+/// else in this repo: `RobotObservation`, `RobotCommand`,
+/// `Go2Simulator.lowState()`/`applyLowCmd()`, real `LowState`/`LowCmd`).
+public enum Go2WalkPolicyJointOrder {
+    /// `mujocoOrdered` (indexed by `Go2JointMap.mujocoOrder`) permuted into
+    /// `Go2JointMap.unitreeOrder`.
+    public static func toUnitreeOrder<T>(_ mujocoOrdered: [T]) -> [T] {
+        precondition(mujocoOrdered.count == 12, "expected 12 joints, got \(mujocoOrdered.count)")
+        return (0..<12).map { mujocoOrdered[Go2JointMap.mujocoToUnitree[$0]] }
+    }
+
+    /// `unitreeOrdered` (indexed by `Go2JointMap.unitreeOrder`) permuted
+    /// into `Go2JointMap.mujocoOrder`.
+    public static func toMujocoOrder<T>(_ unitreeOrdered: [T]) -> [T] {
+        precondition(unitreeOrdered.count == 12, "expected 12 joints, got \(unitreeOrdered.count)")
+        return (0..<12).map { unitreeOrdered[Go2JointMap.unitreeToMuJoCo[$0]] }
+    }
+}
+```
+
+```swift
+// Tests/Go2WalkPolicyTests/Go2WalkPolicyJointOrderTests.swift
+import RobotKitGo2
+import Testing
+
+@testable import Go2WalkPolicy
+
+@Test func toUnitreeOrderMatchesTheActualNameArrays() {
+    // The strongest possible test for this: permute mujocoOrder's OWN
+    // names and check the result equals unitreeOrder's names exactly --
+    // not a hand-derived expectation, the source of truth itself.
+    let permutedNames = Go2WalkPolicyJointOrder.toUnitreeOrder(Go2JointMap.mujocoOrder.names)
+    #expect(permutedNames == Go2JointMap.unitreeOrder.names)
+}
+
+@Test func toMujocoOrderMatchesTheActualNameArrays() {
+    let permutedNames = Go2WalkPolicyJointOrder.toMujocoOrder(Go2JointMap.unitreeOrder.names)
+    #expect(permutedNames == Go2JointMap.mujocoOrder.names)
+}
+
+@Test func roundTripsBackToTheOriginal() {
+    let original = Go2JointMap.mujocoOrder.names
+    let roundTripped = Go2WalkPolicyJointOrder.toMujocoOrder(Go2WalkPolicyJointOrder.toUnitreeOrder(original))
+    #expect(roundTripped == original)
+}
+```
+
+Run: `swift test --filter Go2WalkPolicyJointOrderTests` — expected PASS. **If either of the first two tests fails, the permutation direction is backwards** — this is exactly the bug class this task exists to catch before it reaches Task 4/5.
+
+- [ ] **Step 5: Write the portable quaternion/projected-gravity helper, with a test**
 
 ```swift
 // Sources/Go2WalkPolicy/Go2WalkPolicyQuat.swift
@@ -813,7 +873,7 @@ import Testing
 
 Run: `swift test --filter Go2WalkPolicyQuatTests` — expected PASS. If the second test's sign assertion needs adjusting once you see the actual computed value, that's fine (the test's own comment says so) — the magnitude assertions (`g.2 ≈ 0`, `|g.1| ≈ 1`) are what actually matter.
 
-- [ ] **Step 5: Write the observation builder and fall detector**
+- [ ] **Step 6: Write the observation builder and fall detector**
 
 ```swift
 // Sources/Go2WalkPolicy/Go2WalkPolicyObservationBuilder.swift
@@ -874,7 +934,7 @@ public enum Go2WalkPolicyFallDetector {
 }
 ```
 
-- [ ] **Step 6: Run the whole `Go2WalkPolicyTests` target**
+- [ ] **Step 7: Run the whole `Go2WalkPolicyTests` target**
 
 ```bash
 export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
@@ -883,7 +943,7 @@ swift test --filter Go2WalkPolicyTests
 
 Expected: all PASS (network parity + observation history + gait clock + action + quat tests).
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add Sources/Go2WalkPolicy Tests/Go2WalkPolicyTests
@@ -902,8 +962,8 @@ git commit -m "feat: add Go2WalkPolicy observation encoding, gait logic, and act
 - Test: `Tests/Go2WalkPolicySimTests/Go2WalkPolicySimRunnerTests.swift`
 
 **Interfaces:**
-- Consumes: `Go2WalkPolicyNetwork`, `Go2WalkPolicyObservationHistory`, `Go2WalkPolicyGaitCommand`, `Go2WalkPolicyAction`, `Go2WalkPolicyObservationBuilder`, `Go2WalkPolicyFallDetector`, `projectedGravity(orientation:)` (all from Task 2/3), `Go2Simulator` (existing, `RobotKitSim`), `Go2JointMap` (existing, `RobotKitGo2`).
-- Produces: `Go2WalkPolicySimRunner` (`init(modelXMLPath: String) throws`, `func runEpisode(maxSteps: Int) -> Go2WalkPolicySimResult`), `Go2WalkPolicySimResult` (`forwardDisplacementMeters: Double`, `fell: Bool`, `stepsRun: Int`). The `go2-walk-policy-demo` executable is a thin CLI wrapper around this.
+- Consumes: `Go2WalkPolicyNetwork`, `Go2WalkPolicyObservationHistory`, `Go2WalkPolicyGaitCommand`, `Go2WalkPolicyAction`, `Go2WalkPolicyJointOrder`, `Go2WalkPolicyObservationBuilder`, `Go2WalkPolicyFallDetector`, `projectedGravity(orientation:)` (all from Task 2/3), `Go2Simulator` (existing, `RobotKitSim`), `Go2JointMap` (existing, `RobotKitGo2`).
+- Produces: `Go2WalkPolicySimRunner` (`init(modelXMLPath: String) throws`, `func runEpisode(maxSteps: Int) -> Go2WalkPolicySimResult`), `Go2WalkPolicySimResult` (`forwardDisplacementMeters: Double`, `fell: Bool`, `stepsRun: Int`). The `go2-walk-policy-demo` executable is a thin CLI wrapper around this. **Use `Go2WalkPolicyJointOrder.toMujocoOrder(_:)`/`.toUnitreeOrder(_:)` for every joint-order conversion — do not inline `Go2JointMap.mujocoToUnitree`/`unitreeToMuJoCo` index math directly.**
 
 **Existing convention to mirror** (from `Sources/go2-policy-demo/main.swift:54-71`, already read — do not re-derive): the Menagerie Go2 model is located via `Go2SimModel.resolveScene(searchDirs:)` (from `RobotKitSim`), searching `<cwd>/.cache/mujoco_menagerie` and `~/.cache/mujoco_menagerie`; if found, `Go2SimModel.writeWrapper(besideScene:)` produces the actual XML path to hand to `Go2Simulator(modelXMLPath:)`. If not found, print the exact fetch instructions `go2-policy-demo` already prints (the `git clone --sparse ...mujoco_menagerie` command) and exit 2 rather than crash.
 
@@ -1060,8 +1120,8 @@ public final class Go2WalkPolicySimRunner {
         // mujocoOrder, so start from THAT pose permuted into unitreeOrder,
         // rather than the stand-controller's own defaultStandPose (a
         // different pose entirely).
-        let startPoseMujoco = Go2WalkPolicyAction.defaultJointPositions
-        let startPoseUnitree = (0..<12).map { Double(startPoseMujoco[Go2JointMap.mujocoToUnitree[$0]]) }
+        let startPoseUnitree = Go2WalkPolicyJointOrder.toUnitreeOrder(Go2WalkPolicyAction.defaultJointPositions)
+            .map { Double($0) }
         // 0.32m matches every other real-Go2 reset call site in this repo
         // (Go2TrainingEnv.spawnHeight) -- not re-deriving it via a new
         // RobotKitTraining dependency just for one constant, since the
@@ -1090,8 +1150,8 @@ public final class Go2WalkPolicySimRunner {
 
             let unitreeQ = (0..<12).map { Float(state.motorState[$0].q) }
             let unitreeDq = (0..<12).map { Float(state.motorState[$0].dq) }
-            let mujocoQ = (0..<12).map { unitreeQ[Go2JointMap.unitreeToMuJoCo[$0]] }
-            let mujocoDq = (0..<12).map { unitreeDq[Go2JointMap.unitreeToMuJoCo[$0]] }
+            let mujocoQ = Go2WalkPolicyJointOrder.toMujocoOrder(unitreeQ)
+            let mujocoDq = Go2WalkPolicyJointOrder.toMujocoOrder(unitreeDq)
 
             let observation = Go2WalkPolicyObservationBuilder.buildStep(
                 projectedGravity: gravity, jointPositions: mujocoQ, jointVelocities: mujocoDq,
@@ -1102,7 +1162,7 @@ public final class Go2WalkPolicySimRunner {
             let rawActions = network.act(observationHistory: history.flattened)
             let clipped = Go2WalkPolicyAction.clipped(rawActions)
             let mujocoTargets = Go2WalkPolicyAction.jointTargets(clippedActions: clipped)
-            let unitreeTargets = (0..<12).map { mujocoTargets[Go2JointMap.mujocoToUnitree[$0]] }
+            let unitreeTargets = Go2WalkPolicyJointOrder.toUnitreeOrder(mujocoTargets)
 
             var cmd = LowCmd()
             cmd.head = [0xFE, 0xEF]
@@ -1204,8 +1264,8 @@ git commit -m "feat: add Go2WalkPolicySimRunner, proving the ported policy walks
 - Create: `docs/go2-walk-policy-real-checklist.md`
 
 **Interfaces:**
-- Consumes: `Go2WalkPolicyNetwork`, `Go2WalkPolicyObservationHistory`, `Go2WalkPolicyGaitCommand`, `Go2WalkPolicyAction`, `Go2WalkPolicyObservationBuilder`, `Go2WalkPolicyFallDetector`, `projectedGravity(orientation:)` (Task 2/3), `SoftStartRamp`, `JointLimitClamp`, `Watchdog`, `Go2Adapter`, `Go2JointMap` (existing, `RobotKitGo2`), `ROS2Transport` (existing, `RobotKitROS2`).
-- Produces: the `go2-walk-policy-real` executable and its operator checklist. Nothing downstream in this plan consumes this task's output — it is the terminal deliverable, and its actual first run against the robot happens outside this plan, live, with the user.
+- Consumes: `Go2WalkPolicyNetwork`, `Go2WalkPolicyObservationHistory`, `Go2WalkPolicyGaitCommand`, `Go2WalkPolicyAction`, `Go2WalkPolicyJointOrder`, `Go2WalkPolicyObservationBuilder`, `Go2WalkPolicyFallDetector`, `projectedGravity(orientation:)` (Task 2/3), `SoftStartRamp`, `JointLimitClamp`, `Watchdog`, `Go2Adapter`, `Go2JointMap` (existing, `RobotKitGo2`), `ROS2Transport` (existing, `RobotKitROS2`).
+- Produces: the `go2-walk-policy-real` executable and its operator checklist. Nothing downstream in this plan consumes this task's output — it is the terminal deliverable, and its actual first run against the robot happens outside this plan, live, with the user. **Use `Go2WalkPolicyJointOrder.toMujocoOrder(_:)`/`.toUnitreeOrder(_:)` for every joint-order conversion — do not inline `Go2JointMap.mujocoToUnitree`/`unitreeToMuJoCo` index math directly.**
 
 **This task builds and unit-tests the executable. It does not run it against `woof.local`.** That is a separate, manual, supervised action — do not add a step that does it.
 
@@ -1381,7 +1441,8 @@ while !stopFlag.isSet() {
         let startPose = observation.joints.map(\.position)  // unitree order
         activeRamp = SoftStartRamp(
             startPose: startPose,
-            targetPose: (0..<12).map { Double(Go2WalkPolicyAction.defaultJointPositions[Go2JointMap.mujocoToUnitree[$0]]) },
+            targetPose: Go2WalkPolicyJointOrder.toUnitreeOrder(Go2WalkPolicyAction.defaultJointPositions)
+                .map { Double($0) },
             rampDuration: rampDuration, startKp: startKp, targetKp: targetKp, kd: kd)
         ramp = activeRamp
         print("[go2-walk-policy-real] ramping to the policy's default pose over \(rampDuration)s.")
@@ -1397,8 +1458,8 @@ while !stopFlag.isSet() {
         if episodeStart == nil { episodeStart = now }
         let unitreeQ = observation.joints.map { Float($0.position) }
         let unitreeDq = observation.joints.map { Float($0.velocity) }
-        let mujocoQ = (0..<12).map { unitreeQ[Go2JointMap.unitreeToMuJoCo[$0]] }
-        let mujocoDq = (0..<12).map { unitreeDq[Go2JointMap.unitreeToMuJoCo[$0]] }
+        let mujocoQ = Go2WalkPolicyJointOrder.toMujocoOrder(unitreeQ)
+        let mujocoDq = Go2WalkPolicyJointOrder.toMujocoOrder(unitreeDq)
 
         let step = Go2WalkPolicyObservationBuilder.buildStep(
             projectedGravity: gravity, jointPositions: mujocoQ, jointVelocities: mujocoDq,
@@ -1409,7 +1470,7 @@ while !stopFlag.isSet() {
         let rawActions = network.act(observationHistory: history.flattened)
         let clipped = Go2WalkPolicyAction.clipped(rawActions)
         let mujocoTargets = Go2WalkPolicyAction.jointTargets(clippedActions: clipped)
-        let unitreeTargets = (0..<12).map { Double(mujocoTargets[Go2JointMap.mujocoToUnitree[$0]]) }
+        let unitreeTargets = Go2WalkPolicyJointOrder.toUnitreeOrder(mujocoTargets).map { Double($0) }
 
         secondToLastClipped = lastClipped
         lastClipped = clipped
