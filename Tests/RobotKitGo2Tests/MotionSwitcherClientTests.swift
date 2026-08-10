@@ -140,6 +140,101 @@ import Testing
     await transport.shutdown()
 }
 
+/// Regression test for the live-hardware failure where `checkMode()` got
+/// zero response and timed out, while `go2-observe` on the same domain and
+/// transport read LowState fine.
+///
+/// DDS reliability is a request/offered matching policy: CycloneDDS refuses
+/// to pair a reader with a writer when
+/// `rd_qos->reliability.kind > wr_qos->reliability.kind`
+/// (BEST_EFFORT = 0 < RELIABLE = 1). A best-effort request writer -- which
+/// is what `ROS2Transport`'s `.sensorData` default produces, and what this
+/// client used to publish with -- is therefore *invisible* to any reliable
+/// reader on the far end, which is exactly what Unitree's own working
+/// `unitree_ros2` client creates (`rclcpp::QoS(1)` on both endpoints of
+/// this topic pair). This test stands in for that robot: a responder whose
+/// request subscription is RELIABLE. It only ever sees a request if the
+/// client publishes reliably too.
+@Test func requestReachesAReliableResponder() async throws {
+    let transport = try await ROS2Transport(
+        nodeName: "motion_switcher_reliable_test", transport: .ddsMulticast(domainId: 97))
+    let client = MotionSwitcherClient(transport: transport)
+
+    let requests = try await transport.subscribe(
+        Request.self, topic: "api/motion_switcher/request",
+        qos: QoSProfile(reliability: .reliable, durability: .volatile, history: .keepLast(1)))
+    let responderTask = Task {
+        for await request in requests {
+            let response = Response(
+                header: ResponseHeader(identity: request.header.identity, status: ResponseStatus(code: 0)),
+                data: "{\"name\":\"damping\",\"form\":\"sport\"}")
+            try? await transport.publish(response, topic: "api/motion_switcher/response")
+        }
+    }
+
+    let (form, name) = try await client.checkMode()
+    responderTask.cancel()
+
+    #expect(form == "sport")
+    #expect(name == "damping")
+    await transport.shutdown()
+}
+
+/// Regression test for the other half of the same live failure: the client
+/// used to publish its request exactly once, immediately after
+/// `ROS2Transport.publish` lazily created the DDS writer. DDS delivers
+/// nothing until writer and reader have *matched* through discovery, and a
+/// volatile sample written before that match is dropped silently -- so the
+/// one and only request could never arrive and the call could only time out.
+///
+/// Here the responder deliberately does not exist when the call starts and
+/// only appears a second later, standing in for discovery latency against a
+/// real robot. Passing requires the client to keep re-publishing.
+@Test func requestIsRetriedUntilAResponderExists() async throws {
+    let transport = try await ROS2Transport(
+        nodeName: "motion_switcher_retry_test", transport: .ddsMulticast(domainId: 98))
+    let client = MotionSwitcherClient(transport: transport)
+
+    let responderTask = Task {
+        try await Task.sleep(for: .seconds(1))
+        let requests = try await transport.subscribe(
+            Request.self, topic: "api/motion_switcher/request")
+        for await request in requests {
+            let response = Response(
+                header: ResponseHeader(identity: request.header.identity, status: ResponseStatus(code: 0)),
+                data: "{\"name\":\"damping\",\"form\":\"sport\"}")
+            try? await transport.publish(response, topic: "api/motion_switcher/response")
+        }
+    }
+
+    let (form, name) = try await client.checkMode()
+    responderTask.cancel()
+
+    #expect(form == "sport")
+    #expect(name == "damping")
+    await transport.shutdown()
+}
+
+/// A publisher's QoS is fixed when its DDS writer is created and cannot be
+/// changed afterwards, so `ROS2Transport`'s per-topic publisher cache must
+/// refuse a second, differently-configured request for the same topic
+/// rather than silently handing back the original writer. Without this the
+/// reliable request writer above could be silently downgraded to
+/// best-effort by any earlier `.sensorData` publish on the same topic --
+/// re-introducing exactly the bug the previous test guards.
+@Test func publishingOneTopicAtTwoDifferentQoSProfilesIsRejected() async throws {
+    let transport = try await ROS2Transport(
+        nodeName: "ros2_transport_qos_test", transport: .ddsMulticast(domainId: 99))
+
+    try await transport.publish(Request(), topic: "api/motion_switcher/request", qos: .sensorData)
+    await #expect(throws: ROS2TransportError.self) {
+        try await transport.publish(
+            Request(), topic: "api/motion_switcher/request",
+            qos: QoSProfile(reliability: .reliable, durability: .volatile, history: .keepLast(1)))
+    }
+    await transport.shutdown()
+}
+
 @Test func releaseModeThrowsOnNonZeroStatusCode() async throws {
     let transport = try await ROS2Transport(
         nodeName: "motion_switcher_error_test", transport: .ddsMulticast(domainId: 92))

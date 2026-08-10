@@ -18,6 +18,57 @@ public actor MotionSwitcherClient {
     private static let responseTopic = "api/motion_switcher/response"
     private static let timeout: Duration = .seconds(5)
 
+    /// How often an unanswered request is re-published within `timeout`.
+    ///
+    /// A single one-shot publish is not enough on a real robot: DDS delivers
+    /// nothing at all until the writer has *matched* the far-end reader
+    /// through SPDP/SEDP discovery, and a volatile sample written before that
+    /// match is dropped on the floor with no error and no retransmission.
+    /// `ROS2Transport.publish` creates its DDS writer lazily inside the first
+    /// call and writes immediately, so the very first request of the process
+    /// is published microseconds after the writer exists -- i.e. essentially
+    /// guaranteed to predate discovery with the robot. Unitree's own SDK
+    /// guards the same hazard explicitly (`DdsTopicChannel::SetWriter` sleeps
+    /// `UT_DDS_WAIT_MATCHED_TIME_MICRO_SEC` = 100ms; the Python SDK spins on
+    /// `publication_matched_count` before its first write). swift-ros2 does
+    /// not expose a matched-count to this layer, so re-publishing on a short
+    /// interval until an answer arrives is how this client gets the same
+    /// property -- and it covers ordinary packet loss too.
+    ///
+    /// Re-publishing is safe for every api_id this client uses: CheckMode is
+    /// a pure read, and ReleaseMode is idempotent (releasing an already
+    /// released service is a no-op). Retries re-send the *identical* request,
+    /// same `identity.id`, so a late reply to any earlier attempt still
+    /// correlates and is accepted.
+    private static let retryInterval: Duration = .milliseconds(250)
+
+    /// QoS for the request writer.
+    ///
+    /// Mirrors `rclcpp::QoS(1)` -- keep-last 1, RELIABLE, VOLATILE -- which
+    /// is what Unitree's own `unitree_ros2` example client
+    /// (`example/src/include/common/base_client.hpp`) uses on this exact
+    /// topic against shipping firmware. Reliability here is a *matching*
+    /// concern, not just a delivery one: CycloneDDS rejects a pairing when
+    /// `rd_qos->reliability.kind > wr_qos->reliability.kind`, so a
+    /// best-effort writer (this codebase's `.sensorData` default) is
+    /// invisible to a reliable reader, while a reliable writer matches a
+    /// reader of *either* kind. Publishing reliably is therefore strictly
+    /// more likely to be seen by the robot's motion_switcher service,
+    /// whose reader QoS we cannot observe (`unitree_sdk2`'s
+    /// `DdsReaderQos::InitPolicyDefault()` lives in a prebuilt static lib).
+    private static let requestQoS = QoSProfile(
+        reliability: .reliable, durability: .volatile, history: .keepLast(1))
+
+    /// QoS for the response reader.
+    ///
+    /// Deliberately best-effort, the *most permissive* choice in the other
+    /// direction: by the same RxO rule, a best-effort reader matches a
+    /// writer of either kind, whereas a reliable reader would match only a
+    /// reliable writer. Since the robot's response-writer QoS is likewise
+    /// unobservable, widening here can only help, and a lost response is
+    /// already covered by `retryInterval`.
+    private static let responseQoS = QoSProfile.sensorData
+
     private var nextRequestId: Int64 = 1
 
     /// The single, lazily-started background task that continuously reads
@@ -107,7 +158,8 @@ public actor MotionSwitcherClient {
         guard responseReaderTask == nil else { return }
         responseReaderTask = Task {
             do {
-                let stream = try await transport.subscribe(Response.self, topic: Self.responseTopic)
+                let stream = try await transport.subscribe(
+                    Response.self, topic: Self.responseTopic, qos: Self.responseQoS)
                 for await response in stream {
                     deliver(response)
                 }
@@ -133,6 +185,10 @@ public actor MotionSwitcherClient {
             return
         }
         continuation.resume(returning: response)
+    }
+
+    private func isStillPending(_ requestId: Int64) -> Bool {
+        pendingRequests[requestId] != nil
     }
 
     private func timeoutIfStillPending(_ requestId: Int64, apiId: Int64) {
@@ -189,13 +245,31 @@ public actor MotionSwitcherClient {
             (continuation: CheckedContinuation<Response, Error>) in
             pendingRequests[requestId] = continuation
             Task {
-                do {
-                    try await transport.publish(request, topic: Self.requestTopic)
-                } catch {
-                    failPending(requestId, error: error)
-                    return
+                let clock = ContinuousClock()
+                let deadline = clock.now + Self.timeout
+                // Publish, then keep re-publishing the identical request on
+                // `retryInterval` until it is answered or the deadline
+                // passes. The first attempt almost always predates DDS
+                // discovery with the robot (see `retryInterval`), so the
+                // attempt that actually gets through is typically a later
+                // one -- with a single one-shot publish this call could only
+                // ever time out.
+                while true {
+                    do {
+                        try await transport.publish(
+                            request, topic: Self.requestTopic, qos: Self.requestQoS)
+                    } catch {
+                        failPending(requestId, error: error)
+                        return
+                    }
+                    let remaining = deadline - clock.now
+                    guard remaining > .zero else { break }
+                    try? await Task.sleep(for: min(Self.retryInterval, remaining))
+                    // Answered (or already failed) while we slept -- stop
+                    // re-publishing rather than sending a pointless extra
+                    // request to the robot.
+                    guard isStillPending(requestId) else { return }
                 }
-                try? await Task.sleep(for: Self.timeout)
                 timeoutIfStillPending(requestId, apiId: apiId)
             }
         }
