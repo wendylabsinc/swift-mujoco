@@ -12,6 +12,36 @@ run it without every item below confirmed.
    The robot should go limp and settle to the ground. This tool will
    refuse to start (and will not touch the robot) if it isn't already in
    damping mode when it checks -- it does not assume this was done.
+
+   > **MUST BE VERIFIED LIVE, BEFORE ANY MOTION — first live session
+   > only.** Two things about the `motion_switcher` RPC path cannot be
+   > verified from this repository at all; they can only be established
+   > against the real robot. **On the very first live session, run the
+   > pre-flight check ALONE** — connect and let the tool perform its
+   > damping-mode `checkMode()` and nothing else (it already refuses to
+   > proceed when the mode isn't `damping`, so starting with the robot
+   > *not* in damping mode gives you a release-free, motion-free run) —
+   > and confirm it prints a **real mode name**, not merely that it fails
+   > to crash. If `checkMode()` reports an empty mode (`form='',
+   > name=''`) or times out, STOP: one of the two unknowns below is the
+   > likely cause, and no motion should be attempted until it's resolved.
+   > (Doing this once via `go2-hardware-bringup`, whose pre-flight is
+   > identical, covers both tools.)
+   >
+   > 1. **DDS QoS mismatch.** This codebase uses best-effort QoS for
+   >    everything, including the `api/motion_switcher/request` and
+   >    `.../response` topics. It is not known from here whether Unitree's
+   >    own `motion_switcher` service publishes/subscribes those topics as
+   >    *reliable*. If the robot's side is reliable, the endpoints may
+   >    never match at all and the RPC will simply time out.
+   > 2. **Empty `typeHash` on the new wire types.** The `Request`/
+   >    `Response`/header types added for this RPC (see
+   >    `Sources/RobotKitGo2/Generated/UnitreeApi/*.swift`) carry an empty
+   >    `typeHash`. Whether that prevents endpoint discovery from matching
+   >    on the robot's real `rmw_cyclonedds_cpp` stack is unverified. The
+   >    same pre-flight-only run smokes this out: a successful
+   >    `checkMode()` proves both directions of the request/response path
+   >    actually matched.
 1. **Physical safety.** The robot has at least 3 meters of clear, flat,
    obstacle-free space directly in front of it (the trotting command asks
    for ~1.5 m/s forward). No people, pets, furniture, stairs, or drops
@@ -36,9 +66,14 @@ run it without every item below confirmed.
 
    What to expect at startup, in order: the tool checks the robot is in
    damping mode (refusing to proceed if not — see step 0), releases the
-   robot's onboard motion control, then runs a ~2 second stand-up sequence
-   at fixed gains to bring it up from lying flat (Ctrl-C is honored during
-   this, same as everywhere else). Only once that completes does it
+   robot's onboard motion control, waits for the robot's first `LowState`
+   to read its **actual** current pose (printed as "stand-up starting
+   pose"), then runs a ~4 second stand-up sequence at fixed gains to bring
+   it up from lying flat (1s interpolating from that measured pose, 1s to
+   a bent-knee stand, then a 2s hold). The stand-up clock only starts once
+   a command has actually been published successfully, so a slow DDS match
+   delays the sequence rather than truncating it. Ctrl-C is honored during
+   this, same as everywhere else. Only once that completes does it
    soft-start ramp to the policy's default pose over ~3 seconds, then hand
    off to the walking policy itself.
 7. Record the outcome (distance walked, whether it fell, anything
