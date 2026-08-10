@@ -33,6 +33,14 @@ run it without every item below confirmed.
    forward pass measures ~18ms/step in debug vs. ~4ms/step in release,
    against a policy trained at 50Hz (a 20ms control period); a debug build
    cannot keep up with the control rate this policy expects.
+
+   What to expect at startup, in order: the tool checks the robot is in
+   damping mode (refusing to proceed if not — see step 0), releases the
+   robot's onboard motion control, then runs a ~2 second stand-up sequence
+   at fixed gains to bring it up from lying flat (Ctrl-C is honored during
+   this, same as everywhere else). Only once that completes does it
+   soft-start ramp to the policy's default pose over ~3 seconds, then hand
+   off to the walking policy itself.
 7. Record the outcome (distance walked, whether it fell, anything
    unexpected) back into this plan's ledger / a follow-up note — this
    first real run is exactly the kind of result that should inform

@@ -29,18 +29,26 @@ one succeeded — do not skip ahead.
 - [ ] `ping woof.local` succeeds from this machine.
 - [ ] This machine and the robot are confirmed on the same WiFi network.
 
-## 3. Disable the robot's factory motion controller
+## 3. Do not manually release the robot's motion controller
 
-- [ ] The robot's own factory sport/motion service (whatever its firmware or
-      companion app calls the built-in stand-up/balance/walk controller) is
-      confirmed disabled or released, per that firmware version's actual
-      documentation. Do not proceed until this is confirmed.
+- [ ] Beyond putting the robot in damping mode (step 0), do **not** attempt
+      any separate, manual procedure to disable or release the robot's
+      factory sport/motion service. This step used to ask for exactly that
+      -- it no longer applies and now actively conflicts with step 0.
 
-  This bring-up publishes `LowCmd` at low-level control (`levelFlag =
-  0xFF`). If the factory service is still running when it does, two
-  controllers are writing the same motors at once — the robot's actual
-  behavior is then decided by whichever one wins, not by this tool's
-  soft-start ramp, and the ramp's entire safety guarantee is void.
+  Damping mode means the robot's onboard sport/motion service is present
+  but limp, not removed. `go2-hardware-bringup` itself checks for exactly
+  that state, then calls the official `ReleaseMode` RPC the moment it
+  connects — before it ever publishes a `LowCmd`. If you release or
+  disable the service yourself first, `checkMode()` may no longer report
+  `name == "damping"`, and the tool will simply refuse to start ("robot is
+  not in damping mode"). If that happens, the fix is step 0 (L2+B on the
+  remote), not a manual release.
+
+  This ordering — confirmed damping mode, then this tool's own RPC release
+  — is what closes the two-controllers-writing-the-same-motors hazard this
+  step used to describe: `LowCmd` at low-level control (`levelFlag = 0xFF`)
+  is only ever published after the release RPC has actually completed.
 
 ## 4. Observe-only connectivity check (zero risk — never publishes)
 
@@ -69,7 +77,7 @@ Only proceed here once step 4 fully checks out.
 
 ```bash
 export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
-swift run go2-hardware-bringup
+swift run go2-hardware-bringup --confirm-real-motion
 ```
 
 - [ ] You are watching the robot, not the terminal.
@@ -77,8 +85,14 @@ swift run go2-hardware-bringup
 - [ ] If anything looks wrong — unexpected motion, unexpected sound, any
       hesitation on your part about whether it looks right — press Ctrl-C
       immediately, or cut power if Ctrl-C doesn't stop it fast enough.
-- [ ] The tool prints the pose it read as the starting point, then ramps to
-      the stand pose over ~3 seconds, then holds.
+- [ ] What to expect, in order: the tool checks the robot is in damping
+      mode (refusing to proceed if not — see step 0), releases the robot's
+      onboard motion control, then runs a ~2 second stand-up sequence at
+      fixed gains (two intermediate poses, matching Unitree's own official
+      stand-up example) to bring it up from lying flat. Ctrl-C is honored
+      during this stand-up, same as everywhere else in this tool. Only
+      once the stand-up completes does it read the robot's actual pose and
+      soft-start ramp to the final stand pose over ~3 seconds, then hold.
 
 ## 6. After
 

@@ -53,7 +53,6 @@ guard confirmedRealMotion else {
 }
 
 let rampDuration = 3.0
-let startKp = 2.0
 // matches the ported policy's own PD gain, not go2-hardware-bringup's 20.0
 let targetKp = Go2WalkPolicyAction.pdGainKp
 let kd = Go2WalkPolicyAction.pdGainKd
@@ -97,6 +96,21 @@ actor LatestState {
 let latestState = LatestState()
 let adapter = Go2Adapter()
 let watchdog = Watchdog(timeout: watchdogTimeout, now: monotonicSeconds)
+
+// Started BEFORE the pre-flight-check/release/stand-up sequence below (not
+// after), so the stand-up loop's own post-completion check -- "did we
+// actually receive any LowState back?" -- has an already-running reader to
+// consult. Without this, "stand-up complete" would be printed on faith
+// alone, whether or not any command was ever actually delivered to the
+// robot (see the `ROS2Transport.publish` lazy-publisher/best-effort-QoS
+// note on the main loop's own publish call, further down).
+let readerTask = Task {
+    for await state in states {
+        watchdog.heartbeat()
+        await latestState.store(state)
+    }
+}
+
 // Resolved the same way as Task 4's Go2WalkPolicySimRunner.fixturesDirectory():
 // relative to this source file, up to the repo root, then into the checked-in
 // fixtures. Valid both for a plain source checkout and for a container image
@@ -121,30 +135,63 @@ guard modeName == "damping" else {
         "[go2-walk-policy-real] refusing to start: robot is not in damping mode "
             + "(currently: form='\(form)', name='\(modeName)'). Put the robot in damping mode "
             + "(L2+B on the physical remote) before running this tool.")
+    readerTask.cancel()
+    await transport.shutdown()
     exit(2)
 }
 print("[go2-walk-policy-real] confirmed damping mode -- releasing motion control...")
-try await motionSwitcher.releaseMode()
+do {
+    try await motionSwitcher.releaseMode()
+} catch {
+    print(
+        "[go2-walk-policy-real] release RPC failed -- robot's onboard motion control state is "
+            + "now unknown; it may be released and uncommanded: \(error)")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(1)
+}
 
 print("[go2-walk-policy-real] running stand-up sequence...")
 let standUpSequence = Go2StandUpSequence()
 let standUpStart = monotonicSeconds()
-while monotonicSeconds() - standUpStart < standUpSequence.totalDuration {
-    let (positions, kp, kd) = standUpSequence.command(elapsed: monotonicSeconds() - standUpStart)
+// `!stopFlag.isSet() &&` matches every other loop in this file -- this is
+// the most dynamically active motion this binary performs, so it must be
+// just as interruptible by Ctrl-C as the main loop below, not a 2-second
+// window where the documented "press Ctrl-C immediately" instruction does
+// nothing.
+while !stopFlag.isSet() && monotonicSeconds() - standUpStart < standUpSequence.totalDuration {
+    let (positions, standUpKp, standUpKd) = standUpSequence.command(
+        elapsed: monotonicSeconds() - standUpStart)
     let clamped = JointLimitClamp.clamp(positions)
-    let targets = clamped.map { JointTarget(position: $0, kp: kp, kd: kd) }
+    let targets = clamped.map { JointTarget(position: $0, kp: standUpKp, kd: standUpKd) }
     let command = RobotCommand(stamp: RobotTime(seconds: monotonicSeconds()), joints: targets)
     try? await transport.publish(adapter.lowCmd(from: command), topic: commandTopic)
     try? await Task.sleep(for: .milliseconds(20))
 }
-print("[go2-walk-policy-real] stand-up sequence complete -- handing off to the soft-start ramp.")
-
-let readerTask = Task {
-    for await state in states {
-        watchdog.heartbeat()
-        await latestState.store(state)
-    }
+if stopFlag.isSet() {
+    print(
+        "[go2-walk-policy-real] stand-up interrupted by Ctrl-C -- stopping without entering the "
+            + "main control loop.")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(0)
 }
+// `ROS2Transport.publish` creates its DDS publisher lazily on first call,
+// so with best-effort QoS a wrong topic name or an unmatched subscriber
+// would silently drop every command the stand-up loop just sent -- with
+// `try?` swallowing any raised error too. Confirming at least one real
+// LowState actually arrived is the only way to know the publish path
+// (and the read path) are both actually alive, rather than declaring
+// victory on faith.
+guard await latestState.current() != nil else {
+    print(
+        "[go2-walk-policy-real] stand-up sequence published commands but never received any "
+            + "LowState in response -- refusing to proceed; check topic names and connectivity.")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(1)
+}
+print("[go2-walk-policy-real] stand-up sequence complete -- handing off to the soft-start ramp.")
 
 print("[go2-walk-policy-real] waiting for LowState — Ctrl-C to stop at any time.")
 
@@ -216,11 +263,20 @@ while !stopFlag.isSet() {
             }
             break
         }
+        // `startKp: Go2StandUpSequence.kp` (60.0), not a low "limp robot"
+        // gain -- the stand-up sequence above already leaves the robot
+        // holding its final pose at that gain, weight-bearing. Starting
+        // the ramp at a low gain here would cause an instantaneous 60->2
+        // gain drop on a standing, weight-bearing robot in one control
+        // tick, exactly the "robot drops unexpectedly" failure this whole
+        // plan exists to prevent. Only *position* still needs ramping,
+        // from the stand-up sequence's final pose to the policy's own
+        // default pose -- the two poses aren't identical.
         activeRamp = SoftStartRamp(
             startPose: startPose,
             targetPose: Go2WalkPolicyJointOrder.toUnitreeOrder(Go2WalkPolicyAction.defaultJointPositions)
                 .map { Double($0) },
-            rampDuration: rampDuration, startKp: startKp, targetKp: targetKp, kd: kd)
+            rampDuration: rampDuration, startKp: Go2StandUpSequence.kp, targetKp: targetKp, kd: kd)
         ramp = activeRamp
         print("[go2-walk-policy-real] ramping to the policy's default pose over \(rampDuration)s.")
     }
