@@ -6,32 +6,58 @@ import RobotKitGo2
 import RobotKitROS2
 import SwiftROS2
 
-// The one and only real-hardware motion this bring-up performs: read the
-// robot's actual current pose from its first real LowState, then softly
-// ramp to Go2JointMap.defaultStandPose over rampDuration seconds (position
-// AND kp both ramped — see SoftStartRamp's doc comment for why), clamp
-// every commanded position through JointLimitClamp regardless of what the
-// ramp computes, and stop publishing (rather than send one more command) the
-// instant Ctrl-C is pressed or LowState goes stale. This is deliberately
-// the ONLY behavior this binary has — no mode flag, no other controller.
+// The real-hardware motion this bring-up performs, in order: refuse to
+// start without --confirm-real-motion (or CONFIRM_REAL_MOTION=1); confirm
+// the robot is in damping mode and release its onboard motion control
+// (MotionSwitcherClient); run Go2StandUpSequence to bring it up from lying
+// flat; then read the robot's actual current pose from its first real
+// LowState and softly ramp to Go2JointMap.defaultStandPose over
+// rampDuration seconds (position AND kp both ramped — see SoftStartRamp's
+// doc comment for why). Every commanded position is clamped through
+// JointLimitClamp regardless of what the ramp (or the stand-up sequence)
+// computes, and publishing stops (rather than sending one more command)
+// the instant Ctrl-C is pressed or LowState goes stale. This is
+// deliberately the ONLY behavior this binary has beyond that release +
+// stand-up + ramp sequence — no walking, no other controller.
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 var domainId: Int = 0
 var stateTopic = "lowstate"
 var commandTopic = "lowcmd"
+// Same rationale as go2-walk-policy-real's identical gate (also checked via
+// CONFIRM_REAL_MOTION=1 for the same reason -- see that file's own comment
+// on this variable): now that this tool also releases the robot's onboard
+// motion control and runs a stand-up sequence from lying flat -- not just
+// a soft-start ramp assuming an already-standing robot -- it needs the
+// same live, per-invocation human confirmation. Do not set this as a
+// standing default in any Dockerfile/Stagefile/deployment manifest.
+var confirmedRealMotion = ProcessInfo.processInfo.environment["CONFIRM_REAL_MOTION"] == "1"
 var index = 0
 while index < arguments.count {
     switch arguments[index] {
     case "--domain": index += 1; if index < arguments.count { domainId = Int(arguments[index]) ?? domainId }
     case "--topic-state": index += 1; if index < arguments.count { stateTopic = arguments[index] }
     case "--topic-command": index += 1; if index < arguments.count { commandTopic = arguments[index] }
-    default: break
+    case "--confirm-real-motion": confirmedRealMotion = true
+    default:
+        print("[go2-hardware-bringup] unknown argument: \(arguments[index])")
+        exit(2)
     }
     index += 1
 }
 
+guard confirmedRealMotion else {
+    print(
+        "[go2-hardware-bringup] refusing to start: this executable releases the robot's onboard "
+            + "motion control, stands it up from damping mode, and then commands a fixed stand "
+            + "pose -- real motion on real hardware. Re-run with --confirm-real-motion (or "
+            + "CONFIRM_REAL_MOTION=1 in the environment) only when a human is present, the robot "
+            + "is set up per docs/go2-hardware-bringup-checklist.md, and you are ready to "
+            + "intervene.")
+    exit(2)
+}
+
 let rampDuration = 3.0
-let startKp = 2.0
 let targetKp = 20.0
 let kd = 0.5
 let watchdogTimeout = 0.25
@@ -97,6 +123,13 @@ let latestState = LatestState()
 let adapter = Go2Adapter()
 let watchdog = Watchdog(timeout: watchdogTimeout, now: monotonicSeconds)
 
+// Started BEFORE the pre-flight-check/release/stand-up sequence below (not
+// after), so the stand-up loop's own post-completion check -- "did we
+// actually receive any LowState back?" -- has an already-running reader to
+// consult. Without this, "stand-up complete" would be printed on faith
+// alone, whether or not any command was ever actually delivered to the
+// robot (see the `ROS2Transport.publish` lazy-publisher/best-effort-QoS
+// note on the main loop's own publish call, further down).
 let readerTask = Task {
     for await state in states {
         // Heartbeat first, then store — so the invariant "by the time
@@ -111,15 +144,14 @@ let readerTask = Task {
     }
 }
 
-print("[go2-hardware-bringup] waiting for LowState — Ctrl-C to stop at any time.")
-
 /// Returns every joint in `pose` that isn't a finite value within
-/// `JointLimitClamp.limits`' range for its index, with why. Used only to
-/// validate the ramp's very first target — the measured starting pose —
-/// before it's ever trusted, since `JointLimitClamp.clamp` deliberately
-/// pulls out-of-range values back into range rather than flag them, which
-/// would otherwise let a garbage first reading (wrong topic, partial init,
-/// an all-zero `motorState`) be silently accepted as the ramp's origin.
+/// `JointLimitClamp.limits`' range for its index, with why. Used to
+/// validate every measured pose this tool ever trusts as an origin -- the
+/// stand-up sequence's starting pose, and later the ramp's -- before it's
+/// ever used, since `JointLimitClamp.clamp` deliberately pulls
+/// out-of-range values back into range rather than flag them, which would
+/// otherwise let a garbage first reading (wrong topic, partial init, an
+/// all-zero `motorState`) be silently accepted as an origin.
 func invalidStartPoseJoints(_ pose: [Double]) -> [(index: Int, position: Double, reason: String)] {
     zip(pose, JointLimitClamp.limits).enumerated().compactMap { index, pair in
         let (position, limit) = pair
@@ -131,17 +163,156 @@ func invalidStartPoseJoints(_ pose: [Double]) -> [(index: Int, position: Double,
     }
 }
 
+// ~0.5s at 50Hz: long enough to absorb a transient publish hiccup without
+// bailing, short enough that an operator watching a robot that never moves
+// isn't left staring at a terminal that looks healthy but has actually
+// given up. Shared by the stand-up loop and the main control loop.
+let maxConsecutivePublishFailures = 25
+
+// Release the robot's onboard motion control (which otherwise still owns
+// the motors even while this tool publishes LowCmd) and bring it up from
+// lying flat, BEFORE any part of the ramp/watchdog loop below ever runs.
+// Refusing to proceed unless the robot is already confirmed in damping
+// mode (rather than assuming an operator did this) is exactly the gap
+// whose absence caused the ~10s vibration incident this tool now exists
+// to prevent -- see docs/superpowers/specs/2026-08-09-go2-release-motion-control-design.md.
+let motionSwitcher = MotionSwitcherClient(transport: transport)
+print("[go2-hardware-bringup] checking robot's current motion-control mode...")
+let form: String
+let modeName: String
+do {
+    (form, modeName) = try await motionSwitcher.checkMode()
+} catch {
+    print("[go2-hardware-bringup] damping-mode check failed: \(error)")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(1)
+}
+guard modeName == "damping" else {
+    print(
+        "[go2-hardware-bringup] refusing to start: robot is not in damping mode "
+            + "(currently: form='\(form)', name='\(modeName)'). Put the robot in damping mode "
+            + "(L2+B on the physical remote) before running this tool.")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(2)
+}
+print("[go2-hardware-bringup] confirmed damping mode -- releasing motion control...")
+do {
+    try await motionSwitcher.releaseMode()
+} catch {
+    print(
+        "[go2-hardware-bringup] release RPC failed -- robot's onboard motion control state is "
+            + "now unknown; it may be released and uncommanded: \(error)")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(1)
+}
+
+print("[go2-hardware-bringup] waiting for the robot's first LowState to read its actual starting pose...")
+let poseWaitStart = monotonicSeconds()
+var standUpStartState: LowState?
+while !stopFlag.isSet() {
+    if let state = await latestState.current() {
+        standUpStartState = state
+        break
+    }
+    if monotonicSeconds() - poseWaitStart > connectDeadline {
+        print(
+            "[go2-hardware-bringup] never received a LowState within \(Int(connectDeadline))s after "
+                + "releasing motion control -- the robot is now uncommanded and limp. Check "
+                + "--domain/--topic-state match the robot's actual configuration.")
+        readerTask.cancel()
+        await transport.shutdown()
+        exit(1)
+    }
+    try? await Task.sleep(for: .milliseconds(20))
+}
+guard let standUpStartState else {
+    print(
+        "[go2-hardware-bringup] interrupted by Ctrl-C while waiting for the first LowState -- the "
+            + "robot is now released and uncommanded (limp).")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(0)
+}
+
+let standUpObservation = adapter.observation(
+    from: standUpStartState, stamp: RobotTime(seconds: monotonicSeconds()))
+let standUpStartPose = standUpObservation.joints.map(\.position)
+let invalidStandUpJoints = invalidStartPoseJoints(standUpStartPose)
+guard invalidStandUpJoints.isEmpty else {
+    print(
+        "[go2-hardware-bringup] measured starting pose failed validation -- refusing to run the "
+            + "stand-up sequence. No command will be sent.")
+    for joint in invalidStandUpJoints {
+        print("  joint \(joint.index): \(joint.position) (\(joint.reason))")
+    }
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(1)
+}
+print("[go2-hardware-bringup] stand-up starting pose: \(standUpStartPose)")
+
+print("[go2-hardware-bringup] running stand-up sequence...")
+let standUpSequence = Go2StandUpSequence(startPose: standUpStartPose)
+// `nil` until the first *successful* publish -- same reasoning as the main
+// loop's own `rampStart` below: `ROS2Transport.publish` creates its DDS
+// publisher lazily on first call, and with best-effort QoS anything
+// published before a subscriber matches is silently dropped. Gating the
+// clock on actual publish success (rather than a fixed wall-clock window)
+// means a slow-to-match `lowcmd` subscriber doesn't truncate the sequence
+// -- it just delays its start, exactly like the ramp below already does.
+var standUpStart: Double?
+var standUpPublishFailures = 0
+while !stopFlag.isSet() {
+    let elapsed = standUpStart.map { monotonicSeconds() - $0 } ?? 0
+    if elapsed >= standUpSequence.totalDuration { break }
+    let (positions, standUpKp, standUpKd) = standUpSequence.command(elapsed: elapsed)
+    let clamped = JointLimitClamp.clamp(positions)
+    let targets = clamped.map { JointTarget(position: $0, kp: standUpKp, kd: standUpKd) }
+    let command = RobotCommand(stamp: RobotTime(seconds: monotonicSeconds()), joints: targets)
+    do {
+        try await transport.publish(adapter.lowCmd(from: command), topic: commandTopic)
+        standUpPublishFailures = 0
+        if standUpStart == nil {
+            standUpStart = monotonicSeconds()
+            print("[go2-hardware-bringup] first stand-up publish succeeded -- stand-up clock started.")
+        }
+    } catch {
+        standUpPublishFailures += 1
+        if standUpPublishFailures == 1 {
+            print("[go2-hardware-bringup] publish to \(commandTopic) failed during stand-up: \(error)")
+        }
+        if standUpPublishFailures >= maxConsecutivePublishFailures {
+            print(
+                "[go2-hardware-bringup] \(standUpPublishFailures) consecutive publish failures "
+                    + "during stand-up -- giving up. The robot is released and uncommanded.")
+            readerTask.cancel()
+            await transport.shutdown()
+            exit(1)
+        }
+    }
+    try? await Task.sleep(for: .milliseconds(20))
+}
+if stopFlag.isSet() {
+    print(
+        "[go2-hardware-bringup] stand-up interrupted by Ctrl-C -- stopping without entering the "
+            + "main control loop. The robot is now released and uncommanded (limp).")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(0)
+}
+print("[go2-hardware-bringup] stand-up sequence complete -- handing off to the soft-start ramp.")
+
+print("[go2-hardware-bringup] waiting for LowState — Ctrl-C to stop at any time.")
+
 var ramp: SoftStartRamp?
 // `nil` until the first *successful* publish — see below for why this is
 // deliberately not set at the moment the first state is received.
 var rampStart: Double?
 let connectStart = monotonicSeconds()
 var consecutivePublishFailures = 0
-// ~0.5s at 50Hz: long enough to absorb a transient publish hiccup without
-// bailing, short enough that an operator watching a robot that never moves
-// isn't left staring at a terminal that looks healthy but has actually
-// given up.
-let maxConsecutivePublishFailures = 25
 
 while !stopFlag.isSet() {
     guard let state = await latestState.current() else {
@@ -192,21 +363,60 @@ while !stopFlag.isSet() {
             break
         }
         print("[go2-hardware-bringup] starting pose: \(startPose)")
+        // `startKp: Go2StandUpSequence.kp` (60.0), not this file's own low
+        // "limp robot" `targetKp`-relative startKp -- the stand-up
+        // sequence above already leaves the robot actively holding this
+        // pose at that gain. Starting the ramp at a low gain here would
+        // cause an instantaneous gain drop, in one control tick, on a
+        // robot that is holding a stand pose -- and if it happens to be
+        // bearing its own weight at the time (which it is NOT during
+        // docs/go2-hardware-bringup-checklist.md's own run, where the
+        // robot stays hung up with its feet clear the whole time, but IS
+        // the case for the later, separately-authorized on-the-ground
+        // steps of this plan's staged testing), that is exactly the
+        // "robot drops unexpectedly" failure this whole plan exists to
+        // prevent. Only *position* still needs ramping, from the stand-up
+        // sequence's final pose (targetPos2) to this tool's own target
+        // (defaultStandPose) -- the two poses aren't identical.
+        //
+        // `kd: Go2StandUpSequence.kd` here only keeps this struct's own
+        // stored `kd` property consistent with what's actually published
+        // during the ramp -- `SoftStartRamp.command(elapsed:)` does NOT
+        // read or return this property (see its own doc comment: kd is
+        // held fixed by design, but that just means *this* struct doesn't
+        // ramp it, not that the caller gets it for free). The kd this
+        // tool actually publishes during the ramp is computed explicitly
+        // below, at `publishedKd`.
         activeRamp = SoftStartRamp(
             startPose: startPose, targetPose: Go2JointMap.defaultStandPose, rampDuration: rampDuration,
-            startKp: startKp, targetKp: targetKp, kd: kd)
+            startKp: Go2StandUpSequence.kp, targetKp: targetKp, kd: Go2StandUpSequence.kd)
         ramp = activeRamp
         print("[go2-hardware-bringup] ramping to stand pose over \(rampDuration)s.")
     }
 
     // `rampStart` is `nil` until the first successful publish (see below),
     // so every tick before that publishes the ramp's t=0 command (measured
-    // start pose, `startKp`) — correct and safe to repeat while waiting for
-    // DDS discovery to match `lowcmd`'s subscriber.
+    // start pose, the ramp's `startKp` argument -- `Go2StandUpSequence.kp`
+    // above) — correct and safe to repeat while waiting for DDS discovery
+    // to match `lowcmd`'s subscriber.
     let elapsed = rampStart.map { now - $0 } ?? 0
     let (rawPositions, kp) = activeRamp.command(elapsed: elapsed)
     let positions = JointLimitClamp.clamp(rawPositions)
-    let targets = positions.map { JointTarget(position: $0, kp: kp, kd: kd) }
+    // `SoftStartRamp.command(elapsed:)` only returns `(positions, kp)` --
+    // it does not ramp or return `kd` at all (kd is held fixed for the
+    // whole struct's lifetime, by design). So the kd actually published
+    // here has to be computed explicitly, not read off the ramp. While
+    // `elapsed < rampDuration`, `kp` above is still elevated (ramping down
+    // from `Go2StandUpSequence.kp` = 60 toward `targetKp`), so `kd` stays
+    // paired with it at `Go2StandUpSequence.kd` (5.0) -- matching what the
+    // stand-up sequence just finished holding the robot at. Only once
+    // `elapsed >= rampDuration` (kp has also finished ramping down to
+    // `targetKp`) does kd drop to this file's own steady-state `kd`
+    // (0.5). Without this, kd would drop to 0.5 immediately at the start
+    // of the ramp while kp was still near 60 -- a stiffness/damping
+    // pairing that never existed before this plan.
+    let publishedKd = elapsed < rampDuration ? Go2StandUpSequence.kd : kd
+    let targets = positions.map { JointTarget(position: $0, kp: kp, kd: publishedKd) }
     let command = RobotCommand(stamp: RobotTime(seconds: now), joints: targets)
     let lowCmd = adapter.lowCmd(from: command)
     do {
