@@ -20,6 +20,35 @@ public actor MotionSwitcherClient {
 
     private var nextRequestId: Int64 = 1
 
+    /// The single, lazily-started background task that continuously reads
+    /// the response topic and dispatches matches via `pendingRequests`.
+    /// `ROS2Transport.subscribe` creates a new DDS reader on every
+    /// invocation and never tears it down until `transport.shutdown()`, so
+    /// subscribing exactly once here (instead of once per call) is required
+    /// to avoid leaking one live DDS subscription per checkMode()/
+    /// releaseMode() call for the process's lifetime.
+    ///
+    /// This task is intentionally never cancelled once started (see
+    /// `timeoutIfStillPending`, which resolves a timed-out call *without*
+    /// touching this task): cancelling a `Task` that's suspended inside
+    /// `AsyncStream.Iterator.next()` permanently "poisons" that iterator --
+    /// every subsequent `next()` call on it returns `nil` forever, even
+    /// though the underlying stream is healthy and still receiving values.
+    /// Racing a per-call subscription's read against a timeout via
+    /// `withTaskGroup` + `cancelAll()` (the naive fix for the subscription
+    /// leak) falls into exactly this trap on the *shared* iterator: the
+    /// first timeout would silently break every future call. Routing
+    /// responses through one persistent reader loop that hands them off via
+    /// actor-isolated continuations sidesteps it entirely.
+    private var responseReaderTask: Task<Void, Never>?
+
+    /// Requests currently awaiting a response, keyed by request id. Only
+    /// ever one entry by this codebase's usage convention (at most one
+    /// outstanding request at a time), but keyed by id rather than a single
+    /// slot so a response for an already-timed-out request can never be
+    /// misdelivered to a newer, unrelated call.
+    private var pendingRequests: [Int64: CheckedContinuation<Response, Error>] = [:]
+
     public init(transport: ROS2Transport) {
         self.transport = transport
     }
@@ -43,6 +72,56 @@ public actor MotionSwitcherClient {
         _ = try await call(apiId: MotionSwitcherApiId.releaseMode, parameter: "")
     }
 
+    /// Ensures the persistent response reader is running, starting it (and
+    /// the one-time subscription it owns) lazily on first use so `init`
+    /// doesn't need to be async.
+    private func ensureReaderStarted() async throws {
+        guard responseReaderTask == nil else { return }
+        let stream = try await transport.subscribe(Response.self, topic: Self.responseTopic)
+        responseReaderTask = Task {
+            for await response in stream {
+                deliver(response)
+            }
+            // The stream ended (e.g. transport shut down); fail anyone still
+            // waiting instead of leaving them hanging until the timeout.
+            failAllPending(
+                MotionSwitcherClientError(description: "motion_switcher response subscription ended"))
+        }
+    }
+
+    /// Hands a freshly-read response to whichever `call()` is waiting on its
+    /// request id. A response with no matching entry is either stale (its
+    /// request already timed out) or unsolicited, and is silently dropped --
+    /// this is the shared-stream equivalent of the per-call `where` filter
+    /// this method replaced.
+    private func deliver(_ response: Response) {
+        guard let continuation = pendingRequests.removeValue(forKey: response.header.identity.id) else {
+            return
+        }
+        continuation.resume(returning: response)
+    }
+
+    private func timeoutIfStillPending(_ requestId: Int64, apiId: Int64) {
+        guard let continuation = pendingRequests.removeValue(forKey: requestId) else { return }
+        continuation.resume(
+            throwing: MotionSwitcherClientError(
+                description: "no response to motion_switcher request \(requestId) (api_id \(apiId)) "
+                    + "within \(Self.timeout)"))
+    }
+
+    private func failPending(_ requestId: Int64, error: Error) {
+        guard let continuation = pendingRequests.removeValue(forKey: requestId) else { return }
+        continuation.resume(throwing: error)
+    }
+
+    private func failAllPending(_ error: Error) {
+        let continuations = pendingRequests.values
+        pendingRequests.removeAll()
+        for continuation in continuations {
+            continuation.resume(throwing: error)
+        }
+    }
+
     private func call(apiId: Int64, parameter: String) async throws -> Response {
         let requestId = nextRequestId
         nextRequestId += 1
@@ -54,34 +133,28 @@ public actor MotionSwitcherClient {
                 policy: RequestPolicy(priority: 0, noreply: false)),
             parameter: parameter)
 
-        let responses = try await transport.subscribe(Response.self, topic: Self.responseTopic)
-        try await transport.publish(request, topic: Self.requestTopic)
+        try await ensureReaderStarted()
 
-        let matched = await withTaskGroup(of: Response?.self) { group -> Response? in
-            defer { group.cancelAll() }
-            group.addTask {
-                for await response in responses where response.header.identity.id == requestId {
-                    return response
+        let response = try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Response, Error>) in
+            pendingRequests[requestId] = continuation
+            Task {
+                do {
+                    try await transport.publish(request, topic: Self.requestTopic)
+                } catch {
+                    failPending(requestId, error: error)
+                    return
                 }
-                return nil
-            }
-            group.addTask {
                 try? await Task.sleep(for: Self.timeout)
-                return nil
+                timeoutIfStillPending(requestId, apiId: apiId)
             }
-            return await group.next() ?? nil
         }
 
-        guard let matched else {
-            throw MotionSwitcherClientError(
-                description: "no response to motion_switcher request \(requestId) (api_id \(apiId)) "
-                    + "within \(Self.timeout)")
-        }
-        guard matched.header.status.code == 0 else {
+        guard response.header.status.code == 0 else {
             throw MotionSwitcherClientError(
                 description: "motion_switcher request \(requestId) (api_id \(apiId)) failed with "
-                    + "status code \(matched.header.status.code)")
+                    + "status code \(response.header.status.code)")
         }
-        return matched
+        return response
     }
 }
