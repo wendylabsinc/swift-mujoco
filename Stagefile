@@ -1,19 +1,31 @@
 # Stagefile
 #
 # NOT currently used for deployment (the Dockerfile is) — kept for later per
-# explicit request. As written this is known-broken: libcyclonedds-dev is
-# unavailable via apt on jammy/arm64 (see the Dockerfile's own comment), and
-# the only wendy CLI branch with Stagefile support at all (unmerged jo/fast)
-# expects the file to be named build.stagefile.yaml, not Stagefile. Update
-# both before ever relying on this file. See docs/superpowers/plans/
+# explicit request. The wendy CLI reads exactly one Stagefile per project, named
+# build.stagefile.yaml, so making this the active build path means choosing
+# which of this repo's products that one file builds; until then it stays under
+# this name and nothing reads it. See docs/superpowers/plans/
 # 2026-08-08-go2-network-bridge.md Task 3 for the full history.
+#
+# It is, however, now a *correct* Stagefile. Three things were wrong before:
+#
+#  - No workdir. A build stage's RUN executes in the stage's workdir, and a
+#    stage that declares none has no WORKDIR at all — so `swift build` ran in /
+#    while the source sat in /app, and failed with "Could not find Package.swift".
+#  - jammy + libcyclonedds-dev. That package does not exist for jammy/arm64
+#    (the Dockerfile's own comment says so). noble calls it cyclonedds-dev,
+#    which is what the working Dockerfiles in this repo install.
+#  - Single stage. The build stage was also the final image, so the deployed
+#    container carried the entire Swift toolchain and every object file — ~8GB
+#    pushed to the robot instead of ~250MB.
 version: 1
 stages:
-  - name: bridge
-    from: swift:6.3-jammy
+  - name: builder
+    from: swift:6.3-noble
+    workdir: /app
     install:
       apt:
-        packages: [libcyclonedds-dev]
+        packages: [cyclonedds-dev]
     copy:
       - from: local
         paths: [.]
@@ -21,5 +33,15 @@ stages:
     build:
       lang: swift
       product: go2-network-bridge
+
+  - name: bridge
+    from: swift:6.3-noble-slim
+    install:
+      apt:
+        packages: [cyclonedds-dev]
+    copy:
+      - from: builder
+        paths: [/app/.build/release/go2-network-bridge]
+        dest: /app/go2-network-bridge
     entrypoint:
-      exec: [/app/.build/release/go2-network-bridge, --robot-interface, enP8p1s0]
+      exec: [/app/go2-network-bridge, --robot-interface, enP8p1s0]
