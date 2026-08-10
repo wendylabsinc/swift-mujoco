@@ -55,10 +55,25 @@ public actor MotionSwitcherClient {
 
     /// Queries the currently active mode. Returns (form, name) -- e.g.
     /// ("sport", "damping") or ("sport", "normal").
+    ///
+    /// When no motion-control service is active at all -- exactly the state
+    /// the robot is in right after a successful `releaseMode()`, and so a
+    /// realistic state to run this tool against ("run it, Ctrl-C after the
+    /// release, run it again") -- Unitree's CheckMode replies with an
+    /// *empty* `data` string rather than a `{"name":...,"form":...}`
+    /// object. Decoding that as the expected shape throws an opaque
+    /// `dataCorrupted` JSON error, so "no mode active" is instead reported
+    /// as `("", "")`. That flows straight into callers' existing
+    /// `guard name == "damping"` check, which then refuses with a clear
+    /// "robot is not in damping mode (currently: form='', name='')"
+    /// instead of surfacing a JSON decode failure.
     public func checkMode() async throws -> (form: String, name: String) {
         let response = try await call(apiId: MotionSwitcherApiId.checkMode, parameter: "")
         struct ModeName: Decodable { let name: String; let form: String }
-        let decoded = try JSONDecoder().decode(ModeName.self, from: Data(response.data.utf8))
+        guard let decoded = try? JSONDecoder().decode(ModeName.self, from: Data(response.data.utf8))
+        else {
+            return (form: "", name: "")
+        }
         return (form: decoded.form, name: decoded.name)
     }
 
