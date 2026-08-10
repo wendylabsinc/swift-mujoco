@@ -325,3 +325,39 @@ private actor RequestTally {
     #expect(await tally.totalRequestCount >= 3)
     await transport.shutdown()
 }
+
+/// The flip side: a switcher that is *always* busy must never resolve the
+/// call -- BUSY is not an answer, so the call has to run to its timeout --
+/// and the resulting error must say the switcher stayed busy rather than
+/// claiming silence. An operator told "no response" would go hunting a
+/// network or DDS-discovery fault that isn't there; "stayed busy" points at
+/// the real cause (e.g. the documented ~10s post-ReleaseMode cooldown, which
+/// also answers 7002).
+@Test func releaseModeTimesOutWithABusyDiagnosticWhenTheSwitcherNeverFrees() async throws {
+    let transport = try await ROS2Transport(
+        nodeName: "motion_switcher_always_busy_test", transport: .ddsMulticast(domainId: 101))
+    let client = MotionSwitcherClient(transport: transport)
+
+    let requests = try await transport.subscribe(Request.self, topic: "api/motion_switcher/request")
+    let responderTask = Task {
+        for await request in requests {
+            let response = Response(
+                header: ResponseHeader(
+                    identity: request.header.identity, status: ResponseStatus(code: 7002)))
+            try? await transport.publish(response, topic: "api/motion_switcher/response")
+        }
+    }
+
+    let clock = ContinuousClock()
+    let start = clock.now
+    let error = await #expect(throws: MotionSwitcherClientError.self) {
+        try await client.releaseMode()
+    }
+    let elapsed = clock.now - start
+    responderTask.cancel()
+
+    // It must have waited out the full timeout, not resolved on a BUSY.
+    #expect(elapsed > .seconds(4))
+    #expect(error?.description.contains("stayed busy") == true)
+    await transport.shutdown()
+}

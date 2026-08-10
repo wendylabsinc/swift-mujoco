@@ -145,6 +145,14 @@ public actor MotionSwitcherClient {
     /// misdelivered to a newer, unrelated call.
     private var pendingRequests: [Int64: CheckedContinuation<Response, Error>] = [:]
 
+    /// How many BUSY replies `deliver` has dropped for each still-pending
+    /// request. Purely diagnostic -- it does not affect retry or timeout
+    /// behaviour -- but it is what lets `timeoutIfStillPending` tell "the
+    /// robot never answered" apart from "the robot kept saying it was busy",
+    /// two failures an operator would investigate very differently. Entries
+    /// are cleared by `call()` when it finishes with the id.
+    private var busyReplyCounts: [Int64: Int] = [:]
+
     public init(transport: ROS2Transport) {
         self.transport = transport
     }
@@ -239,8 +247,12 @@ public actor MotionSwitcherClient {
     /// the continuation registered, so that real reply still lands; if none
     /// ever does, `timeoutIfStillPending` reports the honest outcome.
     private func deliver(_ response: Response) {
-        guard response.header.status.code != Self.switcherBusyStatusCode else { return }
-        guard let continuation = pendingRequests.removeValue(forKey: response.header.identity.id) else {
+        let requestId = response.header.identity.id
+        guard response.header.status.code != Self.switcherBusyStatusCode else {
+            if pendingRequests[requestId] != nil { busyReplyCounts[requestId, default: 0] += 1 }
+            return
+        }
+        guard let continuation = pendingRequests.removeValue(forKey: requestId) else {
             return
         }
         continuation.resume(returning: response)
@@ -250,11 +262,26 @@ public actor MotionSwitcherClient {
         pendingRequests[requestId] != nil
     }
 
+    /// Times a request out, distinguishing genuine silence from a switcher
+    /// that answered BUSY the whole way through.
+    ///
+    /// Since `deliver` drops BUSY replies rather than resolving on them, a
+    /// call *can* now reach its deadline having been answered many times --
+    /// e.g. the ~10s cooldown after a `ReleaseMode` during which the switcher
+    /// rejects further work. Reporting that as a bare "no response" would
+    /// send the operator hunting a network or discovery fault that isn't
+    /// there, so the message says which of the two actually happened.
     private func timeoutIfStillPending(_ requestId: Int64, apiId: Int64) {
         guard let continuation = pendingRequests.removeValue(forKey: requestId) else { return }
+        let busyReplies = busyReplyCounts[requestId] ?? 0
+        let reason =
+            busyReplies == 0
+            ? "no response to"
+            : "motion_switcher stayed busy (\(busyReplies) "
+                + "\"switcher is busy\" replies, code \(Self.switcherBusyStatusCode)) for"
         continuation.resume(
             throwing: MotionSwitcherClientError(
-                description: "no response to motion_switcher request \(requestId) (api_id \(apiId)) "
+                description: "\(reason) motion_switcher request \(requestId) (api_id \(apiId)) "
                     + "within \(Self.timeout)"))
     }
 
@@ -274,6 +301,9 @@ public actor MotionSwitcherClient {
     private func call(apiId: Int64, parameter: String) async throws -> Response {
         let requestId = nextRequestId
         nextRequestId += 1
+        // The id is finished with once this call returns either way, so its
+        // BUSY tally must not accumulate for the process's lifetime.
+        defer { busyReplyCounts[requestId] = nil }
 
         let request = Request(
             header: RequestHeader(
