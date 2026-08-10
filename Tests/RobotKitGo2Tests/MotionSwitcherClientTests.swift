@@ -356,8 +356,12 @@ private actor RequestTally {
     let elapsed = clock.now - start
     responderTask.cancel()
 
-    // It must have waited out the full timeout, not resolved on a BUSY.
+    // It must have waited out the full timeout, not resolved on a BUSY --
+    // and, symmetrically with callTimesOutWithNoResponder above, must not
+    // have waited wildly longer: a regression that broke the timeout logic
+    // should fail this test with a clear message instead of wedging CI.
     #expect(elapsed > .seconds(4))
+    #expect(elapsed < .seconds(15))
     #expect(error?.description.contains("stayed busy") == true)
     await transport.shutdown()
 }
