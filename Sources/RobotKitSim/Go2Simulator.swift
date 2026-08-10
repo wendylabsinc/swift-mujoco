@@ -73,7 +73,14 @@ public final class Go2Simulator {
         self.actuatorForJoint = actuatorIndices
         self.qposAddressForJoint = qposAddresses
         self.dofAddressForJoint = dofAddresses
-        self.footGeomIds = Go2JointMap.footGeomNames.compactMap { model.id(of: objGeom, name: $0) }
+        var footGeomIds: [Int] = []
+        for name in Go2JointMap.footGeomNames {
+            guard let id = model.id(of: objGeom, name: name) else {
+                preconditionFailure("model is missing foot geom '\(name)'")
+            }
+            footGeomIds.append(id)
+        }
+        self.footGeomIds = footGeomIds
         self.gyroSensor = model.sensor(named: "rk_gyro")
         self.accelSensor = model.sensor(named: "rk_accel")
         self.quatSensor = model.sensor(named: "rk_quat")

@@ -50,15 +50,3 @@ private func sampleObservation() -> RobotObservation {
     _ = runtime.tick(observation: sampleObservation())
     #expect(abs(runtime.lastObservationVector[33] - 1.0) < 1e-6)
 }
-
-@Test func standControllerCommandsTheDefaultPose() {
-    var controller = StandControllerForTesting()
-    let action = controller.act(observation: [Float](repeating: 0, count: 45))
-    #expect(action.count == 12)
-    #expect(action.allSatisfy { $0 == 0 })
-}
-
-private struct StandControllerForTesting: Controller {
-    mutating func act(observation: [Float]) -> [Float] { [Float](repeating: 0, count: 12) }
-    mutating func reset() {}
-}
