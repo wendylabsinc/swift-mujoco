@@ -36,11 +36,16 @@ import Testing
     #expect(a.act(observation: observation) == b.act(observation: observation))
 }
 
-@Test func actAppliesThePerJointActionScale() {
-    // Zero weights except a bias on action 0 (hip, Go2TrainingEnv.actionScale
-    // 0.125) and action 1 (thigh, scale 0.25) — with w1=w2=0, policyForward's
-    // hidden layer is exactly 0 regardless of the observation, so mean == b2
-    // exactly, isolating the per-joint action-scale multiply this test checks.
+@Test func actReturnsTheRawPolicyMeanUnscaled() {
+    // Per-joint action scaling now lives entirely in `ActionDecoder` (see
+    // `EncoderDecoderTests.decoderAppliesADistinctScalePerJointWhenGivenAnArray`),
+    // not in `Go2PolicyController` — a `Controller` always returns its raw
+    // output, so `RobotRuntime.tick` can hand that same value to both
+    // `ActionDecoder.decode` (which scales it) and `ObservationEncoder.noteAction`
+    // (which must NOT scale it, matching `Go2TrainingEnv.act`'s own convention).
+    // Zero weights except a bias on action 0 and 1 — with w1=w2=0,
+    // policyForward's hidden layer is exactly 0 regardless of the
+    // observation, so mean == b2 exactly.
     var b2 = [Float](repeating: 0, count: 12)
     b2[0] = 4.0
     b2[1] = 4.0
@@ -54,22 +59,23 @@ import Testing
     )
     var controller = Go2PolicyController(weights: weights)
     let action = controller.act(observation: [Float](repeating: 0, count: 45))
-    #expect(abs(action[0] - 0.5) < 1e-6)  // 4.0 * 0.125 (hip)
-    #expect(abs(action[1] - 1.0) < 1e-6)  // 4.0 * 0.25 (thigh)
+    #expect(abs(action[0] - 4.0) < 1e-6)
+    #expect(abs(action[1] - 4.0) < 1e-6)
 }
 
 // Pins the training-path/inference-path equivalence that every other test in
 // this file (and in Go2PolicyScalingTests) is structurally unable to catch,
 // since they all stop at a pure-function or single-tick boundary: nothing
-// there can observe a *between-tick* state divergence. `RobotRuntime.tick`
-// notes the per-joint-*scaled* action into `ObservationEncoder`'s `33..<45`
-// "previous action" segment (it has no way to know that value is also used
-// as a decode input, since `Controller.act` returns a single value for
-// both purposes), while `Go2TrainingEnv.act` deliberately notes the *raw*
-// policy mean instead. Only from the second tick onward does that
-// distinction matter — both `ObservationEncoder.lastAction` and
-// `Go2PolicyController`'s own state start at zero, so a single tick can't
-// tell scaled-zero from raw-zero apart.
+// there can observe a *between-tick* state divergence. Both
+// `RobotRuntime.tick` and `Go2TrainingEnv.act` now note the same *raw*
+// policy mean into the "previous action" observation segment (`33..<45`) —
+// `ActionDecoder`'s per-joint `scale` is what turns that raw value into an
+// actual commanded position, in both paths identically. (Earlier, before
+// per-joint scaling moved into `ActionDecoder`, `Go2PolicyController` had to
+// splice its own tracked raw action into the observation to work around
+// `RobotRuntime.tick` storing a scaled value instead — this test predates
+// that fix and is kept because it's still the only test exercising the
+// between-tick, multi-step equivalence end to end.)
 //
 // This test isolates the effect precisely: the weights below wire hidden
 // unit `h` to read *only* observation index `33 + h` (the previous action's
@@ -142,7 +148,8 @@ import Testing
     var runtime = RobotRuntime(
         controller: Go2PolicyController(weights: weights),
         encoder: ObservationEncoder(defaultPose: Go2TrainingEnv.defaultPose, jointCount: Go2Adapter.jointCount),
-        decoder: ActionDecoder(defaultPose: Go2TrainingEnv.defaultPose, scale: 1.0, kp: 20, kd: 0.5),
+        decoder: ActionDecoder(
+            defaultPose: Go2TrainingEnv.defaultPose, scale: Go2TrainingEnv.actionScale, kp: 20, kd: 0.5),
         commandedVelocity: (0, 0, 0)
     )
 
@@ -160,7 +167,7 @@ import Testing
         }
 
         // Recover the runtime controller's mean from the decoded command:
-        // position = defaultPose[i] + 1.0 * (actionScale[i] * mean[i]).
+        // position = defaultPose[i] + actionScale[i] * mean[i].
         for i in 0..<actionDimensions {
             let decodedAction = Float(command.joints[i].position - Go2TrainingEnv.defaultPose[i])
             let runtimeMean = decodedAction / Float(Go2TrainingEnv.actionScale[i])

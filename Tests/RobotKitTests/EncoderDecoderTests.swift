@@ -116,3 +116,35 @@ private let defaultPose: [Double] = [
         #expect(abs(cmd.joints[i].position - defaultPose[i]) < 1e-9)
     }
 }
+
+@Test func decoderAppliesADistinctScalePerJointWhenGivenAnArray() {
+    // Distinct, non-repeating values so a scale/index transposition bug
+    // would produce a detectably wrong position at every joint.
+    let perJointScale: [Double] = [
+        0.1, 0.2, 0.3, 0.1, 0.2, 0.3, 0.1, 0.2, 0.3, 0.1, 0.2, 0.3,
+    ]
+    let decoder = ActionDecoder(defaultPose: defaultPose, scale: perJointScale, kp: 20, kd: 0.5)
+    let action = [Float](repeating: 1.0, count: 12)
+    let cmd = decoder.decode(action, stamp: RobotTime(nanoseconds: 0))
+
+    for i in 0..<12 {
+        #expect(abs(cmd.joints[i].position - (defaultPose[i] + perJointScale[i])) < 1e-9)
+    }
+}
+
+@Test func decoderUniformScaleInitializerMatchesAnEquivalentPerJointArray() {
+    // The existing `scale: Double` initializer must remain exactly
+    // equivalent to a per-joint array with the same value repeated —
+    // proving it's genuinely a convenience over the array form, not a
+    // separately-maintained code path that could drift from it.
+    let uniform = ActionDecoder(defaultPose: defaultPose, scale: 0.25, kp: 20, kd: 0.5)
+    let perJoint = ActionDecoder(
+        defaultPose: defaultPose, scale: [Double](repeating: 0.25, count: 12), kp: 20, kd: 0.5)
+    let action = (0..<12).map { Float($0) * 0.1 }
+
+    let a = uniform.decode(action, stamp: RobotTime(nanoseconds: 0))
+    let b = perJoint.decode(action, stamp: RobotTime(nanoseconds: 0))
+    for i in 0..<12 {
+        #expect(abs(a.joints[i].position - b.joints[i].position) < 1e-9)
+    }
+}

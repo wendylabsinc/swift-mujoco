@@ -1,65 +1,38 @@
 // Sources/RobotKitTraining/Go2PolicyController.swift
 import MuJoCoRLEnv
 import RobotKit
+import RobotKitGo2
 
 /// Runs a trained policy's mean action at inference time — no exploration
 /// noise, matching how `go2-locomotion-demo`'s own inference loop already
-/// uses `policyForward`. Applies the same per-joint action scale
-/// `Go2TrainingEnv` applies during training before returning, so a
-/// `RobotRuntime<Go2PolicyController>` can hand the result straight to an
-/// `ActionDecoder(scale: 1.0, ...)` unchanged — matching the "pre-multiply
-/// the action, don't modify `ActionDecoder`" pattern `Go2TrainingEnv`
-/// itself established.
+/// uses `policyForward`.
 ///
-/// Also corrects a mismatch between `RobotRuntime.tick` and
-/// `Go2TrainingEnv.act` that this type is uniquely positioned to fix.
-/// `RobotRuntime.tick` calls `encoder.noteAction(action)` with the *same*
-/// value `act` returns here — the per-joint-*scaled* action, since that's
-/// what `ActionDecoder(scale: 1.0, ...)` needs — so observation indices
-/// `33..<45` (the "previous action" segment) end up holding the scaled
-/// command actually sent to the actuators. But `Go2TrainingEnv.act`
-/// deliberately notes the *raw* (unscaled) policy mean instead (see its own
-/// doc comment): indices `33..<45` are meant to carry the policy's own last
-/// output, not the scaled command applied. `RobotRuntime` cannot be changed
-/// (out of scope) and has no way to distinguish these two uses of a single
-/// returned value, so this controller tracks the raw action itself and
-/// splices it into the incoming observation before scaling and forwarding,
-/// overriding whatever `RobotRuntime`'s own (incorrectly-scaled)
-/// `noteAction` call stored — keeping inference faithful to what the policy
-/// was actually trained against.
+/// Returns the policy's raw mean unscaled: per-joint action scaling is
+/// `ActionDecoder`'s job (construct it with `scale: Go2TrainingEnv.actionScale`),
+/// not this controller's. That keeps a single `Controller.act` return value
+/// correct for both of `RobotRuntime.tick`'s uses of it — decoding into a
+/// command, and being noted into `ObservationEncoder`'s "previous action"
+/// history — where `Go2TrainingEnv.act` also notes the raw mean. Before
+/// `ActionDecoder` supported a per-joint scale, this controller had to scale
+/// the action itself to satisfy the decoder, which corrupted what
+/// `RobotRuntime` stored as history and forced this type to separately track
+/// and splice the raw mean back in — see git history for that workaround.
 public struct Go2PolicyController: Controller {
     public let weights: PolicyWeights
-    /// The raw (pre-action-scale) policy output from the previous tick.
-    /// `RobotRuntime.tick` feeds `ObservationEncoder.noteAction` the value
-    /// this `act` returns — which is the per-joint-*scaled* action, since
-    /// that's what `ActionDecoder(scale: 1.0, ...)` needs — but
-    /// `Go2TrainingEnv.act` deliberately notes the *raw* policy mean instead
-    /// (see its own doc comment), since indices `33..<45` are meant to carry
-    /// the policy's own last output, not the scaled command actually applied
-    /// to the actuators. `RobotRuntime` has no way to distinguish these two
-    /// uses of a single returned value, so this splices the correct raw
-    /// value into the observation here instead, overriding whatever
-    /// `RobotRuntime`'s own (incorrectly-scaled) `noteAction` call stored.
-    private var lastRawAction = [Float](repeating: 0, count: 12)
 
     public init(weights: PolicyWeights) {
         self.weights = weights
     }
 
     public mutating func act(observation: [Float]) -> [Float] {
-        var corrected = observation
-        corrected.replaceSubrange(33..<45, with: lastRawAction)
-        let scaled = Go2PolicyScaling.scaleObservation(corrected)
+        let scaled = Go2PolicyScaling.scaleObservation(observation)
         let (mean, _) = policyForward(weights, observation: scaled)
         precondition(
-            mean.count == Go2TrainingEnv.actionScale.count,
+            mean.count == Go2Adapter.jointCount,
             "Go2PolicyController: policy action count (\(mean.count)) does not match "
-                + "Go2TrainingEnv.actionScale.count (\(Go2TrainingEnv.actionScale.count))")
-        lastRawAction = mean
-        return (0..<mean.count).map { Float(Go2TrainingEnv.actionScale[$0]) * mean[$0] }
+                + "Go2Adapter.jointCount (\(Go2Adapter.jointCount)) — checkpoint dimension mismatch")
+        return mean
     }
 
-    public mutating func reset() {
-        lastRawAction = [Float](repeating: 0, count: 12)
-    }
+    public mutating func reset() {}
 }

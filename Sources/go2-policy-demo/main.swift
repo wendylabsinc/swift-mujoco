@@ -77,7 +77,7 @@ func makeRuntime() -> RobotRuntime<Go2PolicyController> {
         controller: Go2PolicyController(weights: weights),
         encoder: ObservationEncoder(defaultPose: Go2TrainingEnv.defaultPose, jointCount: 12),
         decoder: ActionDecoder(
-            defaultPose: Go2TrainingEnv.defaultPose, scale: 1.0, kp: 20, kd: 0.5),
+            defaultPose: Go2TrainingEnv.defaultPose, scale: Go2TrainingEnv.actionScale, kp: 20, kd: 0.5),
         commandedVelocity: (0, 0, 0))
 }
 

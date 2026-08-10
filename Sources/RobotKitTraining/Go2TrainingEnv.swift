@@ -37,10 +37,8 @@ public final class Go2TrainingEnv: Environment {
     public static let defaultPose: [Double] = Array(repeating: [0.0, 0.8, -1.5], count: 4).flatMap { $0 }
     /// Per-joint action scale (hip, thigh, calf), ported from `Go2Kit`'s
     /// `actionScale` — a smaller scale on the hip joint than thigh/calf was
-    /// part of what made the original PPO run converge. `RobotKit`'s
-    /// `ActionDecoder.scale` is a single uniform `Double`, so this is
-    /// applied to the raw action before handing it to a `scale: 1.0`
-    /// decoder, rather than by modifying `ActionDecoder`.
+    /// part of what made the original PPO run converge. Passed straight to
+    /// `ActionDecoder(scale:)`'s per-joint array form.
     public static let actionScale: [Double] = Array(repeating: [0.125, 0.25, 0.25], count: 4).flatMap { $0 }
     public static let spawnHeight = 0.32
     public static let fallHeightThreshold = 0.18
@@ -82,7 +80,8 @@ public final class Go2TrainingEnv: Environment {
     public init(commandedVelocity: (Double, Double, Double) = (0, 0, 0)) throws {
         self.sim = try Go2Simulator(modelXMLPath: Self.modelXMLPath)
         self.encoder = ObservationEncoder(defaultPose: Self.defaultPose, jointCount: Go2Adapter.jointCount)
-        self.decoder = ActionDecoder(defaultPose: Self.defaultPose, scale: 1.0, kp: Self.kp, kd: Self.kd)
+        self.decoder = ActionDecoder(
+            defaultPose: Self.defaultPose, scale: Self.actionScale, kp: Self.kp, kd: Self.kd)
         self.commandedVelocity = commandedVelocity
     }
 
@@ -93,11 +92,9 @@ public final class Go2TrainingEnv: Environment {
     }
 
     public func act(_ action: [Float]) -> Go2TrainingObservation {
-        var scaledAction = [Float](repeating: 0, count: Go2Adapter.jointCount)
-        for i in 0..<Go2Adapter.jointCount {
-            scaledAction[i] = Float(Self.actionScale[i]) * action[i]
-        }
-        let command = decoder.decode(scaledAction, stamp: RobotTime(seconds: sim.time))
+        // `decoder` applies `Self.actionScale` per joint — see its construction
+        // in `init`.
+        let command = decoder.decode(action, stamp: RobotTime(seconds: sim.time))
         let cmd = adapter.lowCmd(from: command)
         for _ in 0..<Go2Simulator.controlDecimation {
             sim.applyLowCmd(cmd)
