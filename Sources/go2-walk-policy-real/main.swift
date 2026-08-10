@@ -285,24 +285,23 @@ while !stopFlag.isSet() {
             }
             break
         }
-        // `startKp: Go2StandUpSequence.kp` (60.0) and `kd:
-        // Go2StandUpSequence.kd` (5.0), not this file's own low "limp
-        // robot" gains -- the stand-up sequence above already leaves the
-        // robot holding its final pose at exactly that stiffness/damping
-        // pair, weight-bearing. Starting the ramp at either of this file's
-        // own (much lower) gains here would cause an instantaneous drop on
-        // a standing, weight-bearing robot in one control tick, exactly
-        // the "robot drops unexpectedly" failure this whole plan exists to
-        // prevent. Only *position* still needs ramping, from the stand-up
-        // sequence's final pose to the policy's own default pose -- the
-        // two poses aren't identical. Note this doesn't make the handoff
-        // fully seamless: `SoftStartRamp` holds kd constant for its whole
-        // duration, so once the ramp completes and the main loop below
-        // switches to this file's own steady-state `kd` (the policy's own
-        // trained PD gain), there's still a secondary kd drop at that
-        // point -- accepted as lower-risk than the kp=60/policy-kd
-        // combination this fix eliminates, since by then kp has also
-        // already come down to `targetKp`.
+        // `startKp: Go2StandUpSequence.kp` (60.0), not this file's own low
+        // "limp robot" startKp -- the stand-up sequence above already
+        // leaves the robot holding its final pose at that gain,
+        // weight-bearing. Starting the ramp at a low gain here would cause
+        // an instantaneous gain drop on a standing, weight-bearing robot
+        // in one control tick, exactly the "robot drops unexpectedly"
+        // failure this whole plan exists to prevent. Only *position*
+        // still needs ramping, from the stand-up sequence's final pose to
+        // the policy's own default pose -- the two poses aren't identical.
+        //
+        // `kd: Go2StandUpSequence.kd` here only keeps this struct's own
+        // stored `kd` property consistent with what's actually published
+        // during the ramp -- `SoftStartRamp.command(elapsed:)` does NOT
+        // read or return this property (kd is held fixed by design, but
+        // that just means this struct doesn't ramp it, not that the
+        // caller gets it for free). The kd actually published during the
+        // ramp is computed explicitly below, at `publishedKd`.
         activeRamp = SoftStartRamp(
             startPose: startPose,
             targetPose: Go2WalkPolicyJointOrder.toUnitreeOrder(Go2WalkPolicyAction.defaultJointPositions)
@@ -316,8 +315,24 @@ while !stopFlag.isSet() {
     let elapsed = rampStart.map { now - $0 } ?? 0
     let positions: [Double]
     let kp: Double
+    // `SoftStartRamp.command(elapsed:)` only returns `(positions, kp)` --
+    // it does not ramp or return `kd` at all (kd is held fixed for the
+    // whole struct's lifetime, by design). So the kd actually published
+    // below has to be computed explicitly here, alongside `kp`, rather
+    // than read off the ramp. While `elapsed < rampDuration`, `kp` is
+    // still elevated (ramping down from `Go2StandUpSequence.kp` = 60
+    // toward `targetKp`), so `kd` stays paired with it at
+    // `Go2StandUpSequence.kd` (5.0) -- matching what the stand-up
+    // sequence just finished holding the robot at. Only once the ramp
+    // completes (the `else` branch, where `kp` has also finished dropping
+    // to `targetKp`) does kd drop to this file's own steady-state `kd`
+    // (the policy's own trained PD gain). Without this, kd would drop
+    // immediately at the start of the ramp while kp was still near 60 --
+    // a stiffness/damping pairing that never existed before this plan.
+    let publishedKd: Double
     if elapsed < rampDuration {
         (positions, kp) = activeRamp.command(elapsed: elapsed)
+        publishedKd = Go2StandUpSequence.kd
     } else {
         // Ramp complete -- hand control to the policy.
         if episodeStart == nil { episodeStart = now }
@@ -341,10 +356,11 @@ while !stopFlag.isSet() {
         lastClipped = clipped
         positions = unitreeTargets
         kp = targetKp
+        publishedKd = kd
     }
 
     let clampedPositions = JointLimitClamp.clamp(positions)
-    let targets = clampedPositions.map { JointTarget(position: $0, kp: kp, kd: kd) }
+    let targets = clampedPositions.map { JointTarget(position: $0, kp: kp, kd: publishedKd) }
     let command = RobotCommand(stamp: RobotTime(seconds: now), joints: targets)
     let lowCmd = adapter.lowCmd(from: command)
     do {

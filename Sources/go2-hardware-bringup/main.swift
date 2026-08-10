@@ -307,24 +307,25 @@ while !stopFlag.isSet() {
             break
         }
         print("[go2-hardware-bringup] starting pose: \(startPose)")
-        // `startKp: Go2StandUpSequence.kp` (60.0) and `kd:
-        // Go2StandUpSequence.kd` (5.0), not this file's own low "limp
-        // robot" gains -- the stand-up sequence above already leaves the
-        // robot holding this pose at exactly that stiffness/damping pair,
-        // weight-bearing. Starting the ramp at either of this file's own
-        // (much lower) gains here would cause an instantaneous drop on a
-        // standing, weight-bearing robot in one control tick, exactly the
-        // "robot drops unexpectedly" failure this whole plan exists to
-        // prevent. Only *position* still needs ramping, from the stand-up
+        // `startKp: Go2StandUpSequence.kp` (60.0), not this file's own low
+        // "limp robot" `targetKp`-relative startKp -- the stand-up
+        // sequence above already leaves the robot holding this pose at
+        // that gain, weight-bearing. Starting the ramp at a low gain here
+        // would cause an instantaneous gain drop on a standing,
+        // weight-bearing robot in one control tick, exactly the "robot
+        // drops unexpectedly" failure this whole plan exists to prevent.
+        // Only *position* still needs ramping, from the stand-up
         // sequence's final pose (targetPos2) to this tool's own target
-        // (defaultStandPose) -- the two poses aren't identical. Note this
-        // doesn't make the handoff fully seamless: `SoftStartRamp` holds
-        // kd constant for its whole duration, so once the ramp completes
-        // and the main loop below switches to this file's own steady-state
-        // `kd` (0.5), there's still a secondary kd drop (5.0 -> 0.5) at
-        // that point -- accepted as lower-risk than the kp=60/kd=0.5
-        // combination this fix eliminates, since by then kp has also
-        // already come down to this tool's normal operating value.
+        // (defaultStandPose) -- the two poses aren't identical.
+        //
+        // `kd: Go2StandUpSequence.kd` here only keeps this struct's own
+        // stored `kd` property consistent with what's actually published
+        // during the ramp -- `SoftStartRamp.command(elapsed:)` does NOT
+        // read or return this property (see its own doc comment: kd is
+        // held fixed by design, but that just means *this* struct doesn't
+        // ramp it, not that the caller gets it for free). The kd this
+        // tool actually publishes during the ramp is computed explicitly
+        // below, at `publishedKd`.
         activeRamp = SoftStartRamp(
             startPose: startPose, targetPose: Go2JointMap.defaultStandPose, rampDuration: rampDuration,
             startKp: Go2StandUpSequence.kp, targetKp: targetKp, kd: Go2StandUpSequence.kd)
@@ -340,7 +341,21 @@ while !stopFlag.isSet() {
     let elapsed = rampStart.map { now - $0 } ?? 0
     let (rawPositions, kp) = activeRamp.command(elapsed: elapsed)
     let positions = JointLimitClamp.clamp(rawPositions)
-    let targets = positions.map { JointTarget(position: $0, kp: kp, kd: kd) }
+    // `SoftStartRamp.command(elapsed:)` only returns `(positions, kp)` --
+    // it does not ramp or return `kd` at all (kd is held fixed for the
+    // whole struct's lifetime, by design). So the kd actually published
+    // here has to be computed explicitly, not read off the ramp. While
+    // `elapsed < rampDuration`, `kp` above is still elevated (ramping down
+    // from `Go2StandUpSequence.kp` = 60 toward `targetKp`), so `kd` stays
+    // paired with it at `Go2StandUpSequence.kd` (5.0) -- matching what the
+    // stand-up sequence just finished holding the robot at. Only once
+    // `elapsed >= rampDuration` (kp has also finished ramping down to
+    // `targetKp`) does kd drop to this file's own steady-state `kd`
+    // (0.5). Without this, kd would drop to 0.5 immediately at the start
+    // of the ramp while kp was still near 60 -- a stiffness/damping
+    // pairing that never existed before this plan.
+    let publishedKd = elapsed < rampDuration ? Go2StandUpSequence.kd : kd
+    let targets = positions.map { JointTarget(position: $0, kp: kp, kd: publishedKd) }
     let command = RobotCommand(stamp: RobotTime(seconds: now), joints: targets)
     let lowCmd = adapter.lowCmd(from: command)
     do {
