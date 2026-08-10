@@ -52,7 +52,9 @@ public final class Go2WalkPolicySimRunner {
             .appendingPathComponent("Tests/Go2WalkPolicyTests/Fixtures/go2-walk-policy")
     }
 
-    public func runEpisode(maxSteps: Int) -> Go2WalkPolicySimResult {
+    public func runEpisode(
+        maxSteps: Int, velocity: Go2WalkPolicyVelocityCommand = .trotForward
+    ) -> Go2WalkPolicySimResult {
         // Go2Simulator.reset(jointPositions:) takes unitreeOrder (it indexes
         // qposAddressForJoint, itself built in unitreeOrder — see
         // Go2Simulator.swift:52-72); the ported policy's default pose is in
@@ -95,7 +97,7 @@ public final class Go2WalkPolicySimRunner {
             let observation = Go2WalkPolicyObservationBuilder.buildStep(
                 projectedGravity: gravity, jointPositions: mujocoQ, jointVelocities: mujocoDq,
                 lastClippedAction: lastClipped, secondToLastClippedAction: secondToLastClipped,
-                elapsedSeconds: Double(step) * Self.controlPeriodSeconds)
+                elapsedSeconds: Double(step) * Self.controlPeriodSeconds, velocity: velocity)
             history.append(observation)
 
             let rawActions = network.act(observationHistory: history.flattened)
@@ -124,4 +126,11 @@ public final class Go2WalkPolicySimRunner {
         let endX = simulator.baseHorizontalPosition.x
         return Go2WalkPolicySimResult(forwardDisplacementMeters: endX - startX, fell: false, stepsRun: maxSteps)
     }
+
+    #if DEBUG
+    /// Test-only escape hatch to the underlying simulator's live state.
+    /// Not part of the type's real public contract -- callers should use
+    /// `Go2WalkPolicySimResult` for anything that isn't a test.
+    public var simulatorForTesting: Go2Simulator { simulator }
+    #endif
 }

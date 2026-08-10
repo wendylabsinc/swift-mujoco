@@ -61,3 +61,26 @@ import Testing
         elapsedSeconds: 0, gaitFrequencyHz: Go2WalkPolicyGaitCommand.gaitFrequencyHz)
     #expect(Array(step[66..<70]) == expectedClockInputs)
 }
+
+@Test func buildStepSplicesTheVelocityCommandIntoTheFirstThreeCommandSlots() {
+    let velocity = Go2WalkPolicyVelocityCommand(
+        forwardVelocity: 1.0, lateralVelocity: 0.5, yawVelocity: 0.8)
+
+    let step = Go2WalkPolicyObservationBuilder.buildStep(
+        projectedGravity: (0, 0, 0),
+        jointPositions: [Float](repeating: 0, count: 12),
+        jointVelocities: [Float](repeating: 0, count: 12),
+        lastClippedAction: [Float](repeating: 0, count: 12),
+        secondToLastClippedAction: [Float](repeating: 0, count: 12),
+        elapsedSeconds: 0,
+        velocity: velocity)
+
+    // scale[0..3] is [2.0, 2.0, 0.25] -- see Go2WalkPolicyGaitCommand.swift.
+    #expect(abs(step[3] - 2.0) < 1e-4)  // 1.0 * 2.0
+    #expect(abs(step[4] - 1.0) < 1e-4)  // 0.5 * 2.0
+    #expect(abs(step[5] - 0.2) < 1e-4)  // 0.8 * 0.25
+
+    // The remaining 12 command dims (gait shape) are untouched by velocity.
+    let expectedTail = Array(Go2WalkPolicyGaitCommand.scaled[3...])
+    #expect(Array(step[6..<18]) == expectedTail)
+}

@@ -8,10 +8,19 @@ public enum Go2WalkPolicyObservationBuilder {
 
     public static func buildStep(
         projectedGravity: (Double, Double, Double), jointPositions: [Float], jointVelocities: [Float],
-        lastClippedAction: [Float], secondToLastClippedAction: [Float], elapsedSeconds: Double
+        lastClippedAction: [Float], secondToLastClippedAction: [Float], elapsedSeconds: Double,
+        velocity: Go2WalkPolicyVelocityCommand = .trotForward
     ) -> [Float] {
         precondition(jointPositions.count == 12 && jointVelocities.count == 12)
         precondition(lastClippedAction.count == 12 && secondToLastClippedAction.count == 12)
+
+        // Splice the caller's velocity into the command's first three slots;
+        // the remaining 12 (gait shape) come from the fixed trotting
+        // defaults, unchanged.
+        let commandRaw =
+            [velocity.forwardVelocity, velocity.lateralVelocity, velocity.yawVelocity]
+            + Array(Go2WalkPolicyGaitCommand.raw.dropFirst(3))
+        let commandScaled = zip(commandRaw, Go2WalkPolicyGaitCommand.scale).map(*)
 
         let jointPosDelta = zip(jointPositions, Go2WalkPolicyAction.defaultJointPositions)
             .map { ($0 - $1) * obsScaleDofPos }
@@ -24,7 +33,7 @@ public enum Go2WalkPolicyObservationBuilder {
         step.append(Float(projectedGravity.0))
         step.append(Float(projectedGravity.1))
         step.append(Float(projectedGravity.2))
-        step.append(contentsOf: Go2WalkPolicyGaitCommand.scaled)
+        step.append(contentsOf: commandScaled)
         step.append(contentsOf: jointPosDelta)
         step.append(contentsOf: jointVelScaled)
         step.append(contentsOf: lastClippedAction)
