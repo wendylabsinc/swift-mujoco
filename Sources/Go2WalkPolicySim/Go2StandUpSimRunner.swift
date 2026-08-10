@@ -39,7 +39,12 @@ public final class Go2StandUpSimRunner {
         ]
         simulator.reset(baseHeight: 0.10, jointPositions: lyingFlatPose)
 
-        let sequence = Go2StandUpSequence()
+        // `startPose: lyingFlatPose` is the sim's stand-in for the real
+        // executables' measured starting pose (their first LowState's joint
+        // positions) -- here it's exactly what the simulator was just reset
+        // to, so phase 1 interpolates from the robot's true current pose,
+        // same as on hardware.
+        let sequence = Go2StandUpSequence(startPose: lyingFlatPose)
         var elapsed = 0.0
         var fell = false
 
