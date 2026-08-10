@@ -1,4 +1,5 @@
 // Sources/RobotKitGo2/MotionSwitcherClient.swift
+import Dispatch
 import Foundation
 import RobotKitROS2
 import SwiftROS2
@@ -35,12 +36,39 @@ public actor MotionSwitcherClient {
     /// interval until an answer arrives is how this client gets the same
     /// property -- and it covers ordinary packet loss too.
     ///
-    /// Re-publishing is safe for every api_id this client uses: CheckMode is
-    /// a pure read, and ReleaseMode is idempotent (releasing an already
-    /// released service is a no-op). Retries re-send the *identical* request,
-    /// same `identity.id`, so a late reply to any earlier attempt still
-    /// correlates and is accepted.
+    /// Retries re-send the *identical* request, same `identity.id`, so a late
+    /// reply to any earlier attempt still correlates and is accepted.
+    ///
+    /// **On re-publishing ReleaseMode in particular.** CheckMode is a pure
+    /// read, so repeating it is trivially safe. ReleaseMode is *not* known to
+    /// be safely re-entrant, and this client does not assume it is. Unitree's
+    /// own `go2_stand_example.cpp` retries it only sequentially and only after
+    /// a reply -- `msc.SetTimeout(10.0f); while (queryMotionStatus()) {
+    /// msc.ReleaseMode(); sleep(5); }` -- and `unitree_sdk2`'s
+    /// `motion_switcher_error.hpp` declares a dedicated
+    /// `UT_SWITCH_ERR_BUSY = 7002, "switcher is busy."`, i.e. the service
+    /// explicitly *rejects* an overlapping request rather than coalescing it.
+    /// The 10s timeout Unitree uses (double this client's) is further evidence
+    /// a release can take seconds, so 250ms retries will genuinely overlap.
+    ///
+    /// What makes overlapping retries safe here is `deliver`'s handling of
+    /// `switcherBusyStatusCode`: a BUSY reply means "the release you already
+    /// asked for is still running", so it is dropped instead of resolving the
+    /// call, and the caller keeps waiting for the real, non-BUSY answer to the
+    /// in-flight operation. Without that, the second retry's instant BUSY
+    /// reply (which carries the *same* `identity.id`) would be reported as a
+    /// hard failure while the first request's release was still succeeding.
     private static let retryInterval: Duration = .milliseconds(250)
+
+    /// `UT_SWITCH_ERR_BUSY` -- `UT_DECL_ERR(UT_SWITCH_ERR_BUSY, 7002,
+    /// "switcher is busy.")` in `unitree_sdk2`'s
+    /// `include/unitree/robot/<platform>/motion_switcher/motion_switcher_error.hpp`.
+    ///
+    /// Not a terminal failure: it is the switcher saying it is already
+    /// working on something, which -- given `retryInterval` re-sends the same
+    /// request while a slow ReleaseMode is in flight -- is overwhelmingly
+    /// likely to be *this very call's* earlier attempt. See `deliver`.
+    private static let switcherBusyStatusCode: Int32 = 7002
 
     /// QoS for the request writer.
     ///
@@ -69,7 +97,24 @@ public actor MotionSwitcherClient {
     /// already covered by `retryInterval`.
     private static let responseQoS = QoSProfile.sensorData
 
-    private var nextRequestId: Int64 = 1
+    /// Request ids are correlated back to their `call()` purely by
+    /// `identity.id` -- nothing in the envelope identifies the sending
+    /// process -- so the counter must not restart at a fixed small value on
+    /// every run. It used to start at `1`, which meant: run
+    /// `go2-hardware-bringup`, let `checkMode()` (id 1) retry its way to a
+    /// timeout, exit; the operator immediately re-runs; the new process's
+    /// `checkMode()` is *also* id 1 and can be satisfied by the robot's late
+    /// reply to the previous run's request. A stale `{"name":"damping"}`
+    /// would then sail through callers' `guard modeName == "damping"` gate --
+    /// the exact gate that exists to stop the vibration incident recurring.
+    ///
+    /// Seeding from the monotonic clock (nanoseconds since boot) makes a
+    /// cross-run collision impossible within a boot, and a reply cannot
+    /// outlive a reboot. This mirrors Unitree's own `unitree_ros2` client,
+    /// which seeds its request ids from `GetSystemUptimeInNanoseconds()`.
+    /// The counter then increments sequentially from that seed for the rest
+    /// of the process, so ids stay distinct and ordered within a run.
+    private var nextRequestId: Int64 = Int64(bitPattern: DispatchTime.now().uptimeNanoseconds)
 
     /// The single, lazily-started background task that continuously reads
     /// the response topic and dispatches matches via `pendingRequests`.
@@ -180,7 +225,21 @@ public actor MotionSwitcherClient {
     /// request already timed out) or unsolicited, and is silently dropped --
     /// this is the shared-stream equivalent of the per-call `where` filter
     /// this method replaced.
+    ///
+    /// A `switcherBusyStatusCode` reply is *not* an answer and never resolves
+    /// the call. Because `retryInterval` re-publishes the identical request
+    /// (same `identity.id`) while an earlier attempt may still be executing,
+    /// a BUSY reply is the switcher reporting that the operation this call
+    /// asked for is genuinely in progress. Resolving on it would make
+    /// `call()` throw "status code 7002" -- and `go2-hardware-bringup` print
+    /// "release RPC failed -- robot's onboard motion control state is now
+    /// unknown" and exit -- while the release was still on its way to
+    /// succeeding, with the real `code == 0` reply arriving moments later and
+    /// being dropped for want of a pending entry. Dropping BUSY instead keeps
+    /// the continuation registered, so that real reply still lands; if none
+    /// ever does, `timeoutIfStillPending` reports the honest outcome.
     private func deliver(_ response: Response) {
+        guard response.header.status.code != Self.switcherBusyStatusCode else { return }
         guard let continuation = pendingRequests.removeValue(forKey: response.header.identity.id) else {
             return
         }
@@ -254,7 +313,16 @@ public actor MotionSwitcherClient {
                 // attempt that actually gets through is typically a later
                 // one -- with a single one-shot publish this call could only
                 // ever time out.
-                while true {
+                //
+                // The deadline is checked *before* each publish, not after.
+                // Checking after meant the sleep that landed exactly on the
+                // deadline still sent one more request -- one with zero time
+                // left to be answered, so it could only ever be wasted. For
+                // ReleaseMode that is actively harmful: the client would
+                // declare "no response, state unknown" and the caller would
+                // exit having just put a fresh release on the wire that the
+                // robot may act on a moment later.
+                while clock.now < deadline {
                     do {
                         try await transport.publish(
                             request, topic: Self.requestTopic, qos: Self.requestQoS)

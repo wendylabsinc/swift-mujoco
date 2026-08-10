@@ -235,6 +235,12 @@ import Testing
     await transport.shutdown()
 }
 
+/// A genuinely terminal error code must still fail the call. 7008 is
+/// `UT_SWITCH_ERR_EXEC_RELEASE` ("release cmd execute error.") from
+/// `unitree_sdk2`'s `motion_switcher_error.hpp` -- the switcher tried and
+/// failed, which is final. This deliberately does *not* use 7002
+/// (`UT_SWITCH_ERR_BUSY`), which is not terminal and is handled by
+/// `releaseModeWaitsThroughBusyRepliesForTheRealAnswer` below.
 @Test func releaseModeThrowsOnNonZeroStatusCode() async throws {
     let transport = try await ROS2Transport(
         nodeName: "motion_switcher_error_test", transport: .ddsMulticast(domainId: 92))
@@ -244,7 +250,7 @@ import Testing
     let responderTask = Task {
         for await request in requests {
             let response = Response(
-                header: ResponseHeader(identity: request.header.identity, status: ResponseStatus(code: 7002)))
+                header: ResponseHeader(identity: request.header.identity, status: ResponseStatus(code: 7008)))
             try? await transport.publish(response, topic: "api/motion_switcher/response")
         }
     }
@@ -253,5 +259,69 @@ import Testing
         try await client.releaseMode()
     }
     responderTask.cancel()
+    await transport.shutdown()
+}
+
+/// Tallies the requests a fake switcher has seen, keyed by request id, so a
+/// responder closure can vary its reply by attempt number and a test can
+/// assert how many attempts (and how many *distinct* ids) actually arrived.
+private actor RequestTally {
+    private var countsById: [Int64: Int] = [:]
+
+    /// Records one more sighting of `id` and returns its new attempt number
+    /// (1 for the first request carrying that id).
+    func record(_ id: Int64) -> Int {
+        let attempt = (countsById[id] ?? 0) + 1
+        countsById[id] = attempt
+        return attempt
+    }
+
+    var distinctIdCount: Int { countsById.count }
+    var totalRequestCount: Int { countsById.values.reduce(0, +) }
+}
+
+/// A BUSY reply must not be mistaken for the call's answer.
+///
+/// Because retries re-publish the *identical* request (same `identity.id`)
+/// every 250ms, and a real ReleaseMode can take seconds -- Unitree's own
+/// `go2_stand_example.cpp` allows it 10s and spaces its own retries 5s apart
+/// -- attempt #2 can easily land while attempt #1 is still executing. The
+/// switcher answers that with `UT_SWITCH_ERR_BUSY` (7002, "switcher is
+/// busy.", per `unitree_sdk2`'s `motion_switcher_error.hpp`), carrying the
+/// same id. Resolving the call on it would make `releaseMode()` throw while
+/// the release was still succeeding, and `go2-hardware-bringup` would print
+/// "robot's onboard motion control state is now unknown" and exit -- the real
+/// `code == 0` reply then arriving with no pending entry left to match.
+///
+/// This responder replies BUSY to the first two attempts and success to the
+/// third, exactly that sequence. `releaseMode()` must ride through the BUSY
+/// replies and return normally.
+@Test func releaseModeWaitsThroughBusyRepliesForTheRealAnswer() async throws {
+    let transport = try await ROS2Transport(
+        nodeName: "motion_switcher_busy_test", transport: .ddsMulticast(domainId: 100))
+    let client = MotionSwitcherClient(transport: transport)
+
+    let tally = RequestTally()
+    let requests = try await transport.subscribe(Request.self, topic: "api/motion_switcher/request")
+    let responderTask = Task {
+        for await request in requests {
+            let attempt = await tally.record(request.header.identity.id)
+            let code: Int32 = attempt <= 2 ? 7002 : 0
+            let response = Response(
+                header: ResponseHeader(
+                    identity: request.header.identity, status: ResponseStatus(code: code)))
+            try? await transport.publish(response, topic: "api/motion_switcher/response")
+        }
+    }
+
+    // Must not throw: the two BUSY replies are "still working on it", not an
+    // answer, so the call stays pending until the third attempt's code 0.
+    try await client.releaseMode()
+    responderTask.cancel()
+
+    // The retries were retries of one logical call, not new ones -- which is
+    // precisely why a BUSY reply cannot be attributed to a different request.
+    #expect(await tally.distinctIdCount == 1)
+    #expect(await tally.totalRequestCount >= 3)
     await transport.shutdown()
 }
