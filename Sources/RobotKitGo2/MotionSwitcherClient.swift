@@ -73,19 +73,38 @@ public actor MotionSwitcherClient {
     }
 
     /// Ensures the persistent response reader is running, starting it (and
-    /// the one-time subscription it owns) lazily on first use so `init`
-    /// doesn't need to be async.
-    private func ensureReaderStarted() async throws {
+    /// the one-time subscription it owns) lazily on first use.
+    ///
+    /// The `subscribe` call happens *inside* the spawned `Task`, not before
+    /// it, and the guard-check plus `responseReaderTask` assignment happen
+    /// back-to-back with no `await` between them. If `subscribe` were
+    /// awaited here first, two `call()`s racing on first use could both
+    /// observe `responseReaderTask == nil` before either finished
+    /// subscribing, and the second assignment would silently orphan the
+    /// first reader task and its DDS subscription -- reintroducing the
+    /// leak this fix exists to close.
+    ///
+    /// `responseReaderTask` is reset to `nil` when the spawned task
+    /// finishes (subscribe failure, or the stream ending) so a later
+    /// `call()` can retry the subscription from scratch instead of being
+    /// permanently wedged behind a dead reader.
+    private func ensureReaderStarted() {
         guard responseReaderTask == nil else { return }
-        let stream = try await transport.subscribe(Response.self, topic: Self.responseTopic)
         responseReaderTask = Task {
-            for await response in stream {
-                deliver(response)
+            do {
+                let stream = try await transport.subscribe(Response.self, topic: Self.responseTopic)
+                for await response in stream {
+                    deliver(response)
+                }
+                // The stream ended (e.g. transport shut down); fail anyone
+                // still waiting instead of leaving them hanging until the
+                // timeout.
+                failAllPending(
+                    MotionSwitcherClientError(description: "motion_switcher response subscription ended"))
+            } catch {
+                failAllPending(error)
             }
-            // The stream ended (e.g. transport shut down); fail anyone still
-            // waiting instead of leaving them hanging until the timeout.
-            failAllPending(
-                MotionSwitcherClientError(description: "motion_switcher response subscription ended"))
+            responseReaderTask = nil
         }
     }
 
@@ -133,8 +152,24 @@ public actor MotionSwitcherClient {
                 policy: RequestPolicy(priority: 0, noreply: false)),
             parameter: parameter)
 
-        try await ensureReaderStarted()
+        ensureReaderStarted()
 
+        // withCheckedThrowingContinuation's body runs synchronously (on this
+        // actor, since call() is actor-isolated) and must register the
+        // continuation in `pendingRequests` *before* the request goes out,
+        // so a fast reply can never arrive and be dropped by deliver()
+        // before anyone is listening for it. But the body itself cannot
+        // `await`, and both the publish and the timeout race need to run
+        // asynchronously after that registration -- this is the standard,
+        // sanctioned pattern for bridging a callback-style registration
+        // into async/await (see `withCheckedContinuation`'s own
+        // documentation): spawn a task from within the body purely to
+        // drive the publish/timeout sequence. Restructuring this as
+        // `group.addTask` inside a task group here would not remove the
+        // race it avoids -- both children of a task group start
+        // concurrently with no ordering guarantee between them, so
+        // "publish" could run before "register" runs, exactly the bug this
+        // ordering exists to prevent.
         let response = try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Response, Error>) in
             pendingRequests[requestId] = continuation
