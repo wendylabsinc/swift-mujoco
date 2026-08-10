@@ -3,6 +3,13 @@
 Read this whole document before starting. Every step assumes the previous
 one succeeded — do not skip ahead.
 
+## 0. Put the robot in damping mode
+
+- [ ] Press L2+B on the physical remote. The robot should go limp and
+      settle to the ground. This tool will refuse to start (and will not
+      touch the robot) if it isn't already in damping mode when it checks
+      -- it does not assume this was done.
+
 ## 1. Physical check
 
 - [ ] The robot is on a stand with all four feet off the ground — required

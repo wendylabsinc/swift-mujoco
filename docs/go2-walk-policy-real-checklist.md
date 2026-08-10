@@ -8,6 +8,10 @@ third-party policy, not a fixed stand pose — a materially different risk
 than go2-hardware-bringup's single soft-start-to-standing motion. Do not
 run it without every item below confirmed.
 
+0. **Put the robot in damping mode**: press L2+B on the physical remote.
+   The robot should go limp and settle to the ground. This tool will
+   refuse to start (and will not touch the robot) if it isn't already in
+   damping mode when it checks -- it does not assume this was done.
 1. **Physical safety.** The robot has at least 3 meters of clear, flat,
    obstacle-free space directly in front of it (the trotting command asks
    for ~1.5 m/s forward). No people, pets, furniture, stairs, or drops

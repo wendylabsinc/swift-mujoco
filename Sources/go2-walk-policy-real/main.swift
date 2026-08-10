@@ -109,6 +109,36 @@ let fixturesDirectory = URL(fileURLWithPath: #filePath)
     .appendingPathComponent("Tests/Go2WalkPolicyTests/Fixtures/go2-walk-policy")
 let network = try Go2WalkPolicyNetwork.load(fixturesDirectory: fixturesDirectory)
 
+// Release the robot's onboard motion control and bring it up from lying
+// flat, BEFORE any part of the ramp/policy loop below ever runs -- same
+// pre-flight-check + release + stand-up sequence as go2-hardware-bringup;
+// see that file's identical block for the incident this prevents.
+let motionSwitcher = MotionSwitcherClient(transport: transport)
+print("[go2-walk-policy-real] checking robot's current motion-control mode...")
+let (form, modeName) = try await motionSwitcher.checkMode()
+guard modeName == "damping" else {
+    print(
+        "[go2-walk-policy-real] refusing to start: robot is not in damping mode "
+            + "(currently: form='\(form)', name='\(modeName)'). Put the robot in damping mode "
+            + "(L2+B on the physical remote) before running this tool.")
+    exit(2)
+}
+print("[go2-walk-policy-real] confirmed damping mode -- releasing motion control...")
+try await motionSwitcher.releaseMode()
+
+print("[go2-walk-policy-real] running stand-up sequence...")
+let standUpSequence = Go2StandUpSequence()
+let standUpStart = monotonicSeconds()
+while monotonicSeconds() - standUpStart < standUpSequence.totalDuration {
+    let (positions, kp, kd) = standUpSequence.command(elapsed: monotonicSeconds() - standUpStart)
+    let clamped = JointLimitClamp.clamp(positions)
+    let targets = clamped.map { JointTarget(position: $0, kp: kp, kd: kd) }
+    let command = RobotCommand(stamp: RobotTime(seconds: monotonicSeconds()), joints: targets)
+    try? await transport.publish(adapter.lowCmd(from: command), topic: commandTopic)
+    try? await Task.sleep(for: .milliseconds(20))
+}
+print("[go2-walk-policy-real] stand-up sequence complete -- handing off to the soft-start ramp.")
+
 let readerTask = Task {
     for await state in states {
         watchdog.heartbeat()
