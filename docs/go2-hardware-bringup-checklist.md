@@ -17,6 +17,20 @@ one succeeded — do not skip ahead.
       drops the joints limp, which would collapse the robot if it were
       bearing weight on the ground). Ground-standing bring-up is a later,
       separate step, once this tool is proven.
+
+  **Note on the robot's starting position, since step 0 and step 5 might
+  otherwise read as describing three different postures:** step 0 (damping
+  mode) leaves the robot limp and lying flat, wherever it happened to
+  settle. This checklist's own requirement, right above, is that the robot
+  is *also* on a stand with its feet hanging free while it's in that limp,
+  lying-flat state -- not yet bearing any weight. Step 5's stand-up
+  sequence then runs with the robot still hung up like this: it will
+  visibly move through its stand-up motion, but because the feet aren't
+  touching anything, it is never bearing its own weight during this
+  checklist. Actually setting the robot down on the ground to bear weight
+  -- either while limp, mid-stand-up, or once standing -- is a separate,
+  explicitly-authorized, later step in this plan's staged real-hardware
+  testing, not part of running this checklist.
 - [ ] No people or obstacles are near the robot that it could contact if it
       moved unexpectedly.
 - [ ] You know where the physical means of cutting power is, and it's within

@@ -121,7 +121,20 @@ let fixturesDirectory = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .appendingPathComponent("Tests/Go2WalkPolicyTests/Fixtures/go2-walk-policy")
-let network = try Go2WalkPolicyNetwork.load(fixturesDirectory: fixturesDirectory)
+let network: Go2WalkPolicyNetwork
+do {
+    network = try Go2WalkPolicyNetwork.load(fixturesDirectory: fixturesDirectory)
+} catch {
+    // `readerTask` is already running by this point (started above, before
+    // this can throw) -- clean it up and shut the transport down the same
+    // way every other early-exit path in this file does, rather than
+    // letting this uncaught error propagate past a live reader task and an
+    // open transport.
+    print("[go2-walk-policy-real] failed to load the walk policy network: \(error)")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(1)
+}
 
 // Release the robot's onboard motion control and bring it up from lying
 // flat, BEFORE any part of the ramp/policy loop below ever runs -- same
@@ -129,7 +142,16 @@ let network = try Go2WalkPolicyNetwork.load(fixturesDirectory: fixturesDirectory
 // see that file's identical block for the incident this prevents.
 let motionSwitcher = MotionSwitcherClient(transport: transport)
 print("[go2-walk-policy-real] checking robot's current motion-control mode...")
-let (form, modeName) = try await motionSwitcher.checkMode()
+let form: String
+let modeName: String
+do {
+    (form, modeName) = try await motionSwitcher.checkMode()
+} catch {
+    print("[go2-walk-policy-real] damping-mode check failed: \(error)")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(1)
+}
 guard modeName == "damping" else {
     print(
         "[go2-walk-policy-real] refusing to start: robot is not in damping mode "
@@ -263,20 +285,30 @@ while !stopFlag.isSet() {
             }
             break
         }
-        // `startKp: Go2StandUpSequence.kp` (60.0), not a low "limp robot"
-        // gain -- the stand-up sequence above already leaves the robot
-        // holding its final pose at that gain, weight-bearing. Starting
-        // the ramp at a low gain here would cause an instantaneous 60->2
-        // gain drop on a standing, weight-bearing robot in one control
-        // tick, exactly the "robot drops unexpectedly" failure this whole
-        // plan exists to prevent. Only *position* still needs ramping,
-        // from the stand-up sequence's final pose to the policy's own
-        // default pose -- the two poses aren't identical.
+        // `startKp: Go2StandUpSequence.kp` (60.0) and `kd:
+        // Go2StandUpSequence.kd` (5.0), not this file's own low "limp
+        // robot" gains -- the stand-up sequence above already leaves the
+        // robot holding its final pose at exactly that stiffness/damping
+        // pair, weight-bearing. Starting the ramp at either of this file's
+        // own (much lower) gains here would cause an instantaneous drop on
+        // a standing, weight-bearing robot in one control tick, exactly
+        // the "robot drops unexpectedly" failure this whole plan exists to
+        // prevent. Only *position* still needs ramping, from the stand-up
+        // sequence's final pose to the policy's own default pose -- the
+        // two poses aren't identical. Note this doesn't make the handoff
+        // fully seamless: `SoftStartRamp` holds kd constant for its whole
+        // duration, so once the ramp completes and the main loop below
+        // switches to this file's own steady-state `kd` (the policy's own
+        // trained PD gain), there's still a secondary kd drop at that
+        // point -- accepted as lower-risk than the kp=60/policy-kd
+        // combination this fix eliminates, since by then kp has also
+        // already come down to `targetKp`.
         activeRamp = SoftStartRamp(
             startPose: startPose,
             targetPose: Go2WalkPolicyJointOrder.toUnitreeOrder(Go2WalkPolicyAction.defaultJointPositions)
                 .map { Double($0) },
-            rampDuration: rampDuration, startKp: Go2StandUpSequence.kp, targetKp: targetKp, kd: kd)
+            rampDuration: rampDuration, startKp: Go2StandUpSequence.kp, targetKp: targetKp,
+            kd: Go2StandUpSequence.kd)
         ramp = activeRamp
         print("[go2-walk-policy-real] ramping to the policy's default pose over \(rampDuration)s.")
     }

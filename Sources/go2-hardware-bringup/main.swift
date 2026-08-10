@@ -6,14 +6,19 @@ import RobotKitGo2
 import RobotKitROS2
 import SwiftROS2
 
-// The one and only real-hardware motion this bring-up performs: read the
-// robot's actual current pose from its first real LowState, then softly
-// ramp to Go2JointMap.defaultStandPose over rampDuration seconds (position
-// AND kp both ramped — see SoftStartRamp's doc comment for why), clamp
-// every commanded position through JointLimitClamp regardless of what the
-// ramp computes, and stop publishing (rather than send one more command) the
-// instant Ctrl-C is pressed or LowState goes stale. This is deliberately
-// the ONLY behavior this binary has — no mode flag, no other controller.
+// The real-hardware motion this bring-up performs, in order: refuse to
+// start without --confirm-real-motion (or CONFIRM_REAL_MOTION=1); confirm
+// the robot is in damping mode and release its onboard motion control
+// (MotionSwitcherClient); run Go2StandUpSequence to bring it up from lying
+// flat; then read the robot's actual current pose from its first real
+// LowState and softly ramp to Go2JointMap.defaultStandPose over
+// rampDuration seconds (position AND kp both ramped — see SoftStartRamp's
+// doc comment for why). Every commanded position is clamped through
+// JointLimitClamp regardless of what the ramp (or the stand-up sequence)
+// computes, and publishing stops (rather than sending one more command)
+// the instant Ctrl-C is pressed or LowState goes stale. This is
+// deliberately the ONLY behavior this binary has beyond that release +
+// stand-up + ramp sequence — no walking, no other controller.
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 var domainId: Int = 0
@@ -148,7 +153,16 @@ let readerTask = Task {
 // to prevent -- see docs/superpowers/specs/2026-08-09-go2-release-motion-control-design.md.
 let motionSwitcher = MotionSwitcherClient(transport: transport)
 print("[go2-hardware-bringup] checking robot's current motion-control mode...")
-let (form, modeName) = try await motionSwitcher.checkMode()
+let form: String
+let modeName: String
+do {
+    (form, modeName) = try await motionSwitcher.checkMode()
+} catch {
+    print("[go2-hardware-bringup] damping-mode check failed: \(error)")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(1)
+}
 guard modeName == "damping" else {
     print(
         "[go2-hardware-bringup] refusing to start: robot is not in damping mode "
@@ -293,26 +307,36 @@ while !stopFlag.isSet() {
             break
         }
         print("[go2-hardware-bringup] starting pose: \(startPose)")
-        // `startKp: Go2StandUpSequence.kp` (60.0), not a low "limp robot"
-        // gain -- the stand-up sequence above already leaves the robot
-        // holding this pose at that gain, weight-bearing. Starting the
-        // ramp at a low gain here would cause an instantaneous 60->2 gain
-        // drop on a standing, weight-bearing robot in one control tick,
-        // exactly the "robot drops unexpectedly" failure this whole plan
-        // exists to prevent. Only *position* still needs ramping, from the
-        // stand-up sequence's final pose (targetPos2) to this tool's own
-        // target (defaultStandPose) -- the two poses aren't identical.
+        // `startKp: Go2StandUpSequence.kp` (60.0) and `kd:
+        // Go2StandUpSequence.kd` (5.0), not this file's own low "limp
+        // robot" gains -- the stand-up sequence above already leaves the
+        // robot holding this pose at exactly that stiffness/damping pair,
+        // weight-bearing. Starting the ramp at either of this file's own
+        // (much lower) gains here would cause an instantaneous drop on a
+        // standing, weight-bearing robot in one control tick, exactly the
+        // "robot drops unexpectedly" failure this whole plan exists to
+        // prevent. Only *position* still needs ramping, from the stand-up
+        // sequence's final pose (targetPos2) to this tool's own target
+        // (defaultStandPose) -- the two poses aren't identical. Note this
+        // doesn't make the handoff fully seamless: `SoftStartRamp` holds
+        // kd constant for its whole duration, so once the ramp completes
+        // and the main loop below switches to this file's own steady-state
+        // `kd` (0.5), there's still a secondary kd drop (5.0 -> 0.5) at
+        // that point -- accepted as lower-risk than the kp=60/kd=0.5
+        // combination this fix eliminates, since by then kp has also
+        // already come down to this tool's normal operating value.
         activeRamp = SoftStartRamp(
             startPose: startPose, targetPose: Go2JointMap.defaultStandPose, rampDuration: rampDuration,
-            startKp: Go2StandUpSequence.kp, targetKp: targetKp, kd: kd)
+            startKp: Go2StandUpSequence.kp, targetKp: targetKp, kd: Go2StandUpSequence.kd)
         ramp = activeRamp
         print("[go2-hardware-bringup] ramping to stand pose over \(rampDuration)s.")
     }
 
     // `rampStart` is `nil` until the first successful publish (see below),
     // so every tick before that publishes the ramp's t=0 command (measured
-    // start pose, `startKp`) — correct and safe to repeat while waiting for
-    // DDS discovery to match `lowcmd`'s subscriber.
+    // start pose, the ramp's `startKp` argument -- `Go2StandUpSequence.kp`
+    // above) — correct and safe to repeat while waiting for DDS discovery
+    // to match `lowcmd`'s subscriber.
     let elapsed = rampStart.map { now - $0 } ?? 0
     let (rawPositions, kp) = activeRamp.command(elapsed: elapsed)
     let positions = JointLimitClamp.clamp(rawPositions)
