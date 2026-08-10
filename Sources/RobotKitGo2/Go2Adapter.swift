@@ -68,7 +68,15 @@ public struct Go2Adapter: Sendable {
     /// forces could register as false contact — revisit against actual Go2
     /// foot-sensor noise during hardware bring-up.
     static let contactForceThreshold: Int16 = 1
-    /// `0xFF` selects low-level (direct motor) control rather than sport mode.
+    /// `0xFF` marks this command as intended for low-level (direct motor)
+    /// control, per Unitree's own wire format -- but this field alone does
+    /// NOT disable the robot's onboard motion-control service. That requires
+    /// a separate `MotionSwitcherClient.releaseMode()` RPC call (see
+    /// `MotionSwitcherClient.swift` and
+    /// `docs/superpowers/specs/2026-08-09-go2-release-motion-control-design.md`)
+    /// BEFORE publishing any `LowCmd` -- otherwise the robot's own firmware
+    /// keeps actively controlling the same motors at the same time as these
+    /// commands.
     static let lowLevelFlag: UInt8 = 0xFF
     /// Per-motor servo mode: honor q/dq/tau/kp/kd.
     static let servoMode: UInt8 = 0x01
