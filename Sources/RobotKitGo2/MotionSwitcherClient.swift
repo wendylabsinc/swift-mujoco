@@ -17,7 +17,7 @@ public actor MotionSwitcherClient {
     private let transport: ROS2Transport
     private static let requestTopic = "api/motion_switcher/request"
     private static let responseTopic = "api/motion_switcher/response"
-    private static let timeout: Duration = .seconds(5)
+    private static let timeout: Duration = .seconds(10)
 
     /// How often an unanswered request is re-published within `timeout`.
     ///
@@ -48,8 +48,9 @@ public actor MotionSwitcherClient {
     /// `motion_switcher_error.hpp` declares a dedicated
     /// `UT_SWITCH_ERR_BUSY = 7002, "switcher is busy."`, i.e. the service
     /// explicitly *rejects* an overlapping request rather than coalescing it.
-    /// The 10s timeout Unitree uses (double this client's) is further evidence
-    /// a release can take seconds, so 250ms retries will genuinely overlap.
+    /// A release can take several seconds -- Unitree's own example budgets a
+    /// full 10s for it (`msc.SetTimeout(10.0f)` above), which this client's
+    /// own `timeout` now matches -- so 250ms retries will genuinely overlap.
     ///
     /// What makes overlapping retries safe here is `deliver`'s handling of
     /// `switcherBusyStatusCode`: a BUSY reply means "the release you already
