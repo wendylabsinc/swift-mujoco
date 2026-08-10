@@ -215,6 +215,21 @@ var products: [Product] = [
     .executable(name: "go2-network-bridge", targets: ["Go2NetworkBridge"]),
     .executable(name: "go2-walk-policy-demo", targets: ["Go2WalkPolicyDemo"]),
     .executable(name: "go2-walk-policy-real", targets: ["Go2WalkPolicyReal"]),
+    // Exposed for external consumers (the go2-patrol template, and any future
+    // one) that need the Go2 motion stack or the world sidecar without
+    // depending on this package's internal target graph. Each of these
+    // already builds today as an internal-only target — this makes no
+    // behavior change, only visibility.
+    .library(name: "RobotKitGo2", targets: ["RobotKitGo2"]),
+    .library(name: "RobotKitROS2", targets: ["RobotKitROS2"]),
+    .library(name: "RobotKitSim", targets: ["RobotKitSim"]),
+    .library(name: "Go2WalkPolicy", targets: ["Go2WalkPolicy"]),
+    .library(name: "Go2WalkPolicySim", targets: ["Go2WalkPolicySim"]),
+    .library(name: "WorldModel", targets: ["WorldModel"]),
+    .library(name: "WorldStoreCore", targets: ["WorldStoreCore"]),
+    .library(name: "WorldProtos", targets: ["WorldProtos"]),
+    .library(name: "RobotKitWorld", targets: ["RobotKitWorld"]),
+    .library(name: "WorldServerCore", targets: ["WorldServerCore"]),
 ]
 
 var dependencies: [Package.Dependency] = [
