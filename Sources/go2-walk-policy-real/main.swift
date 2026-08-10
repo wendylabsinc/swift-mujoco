@@ -111,6 +111,32 @@ let readerTask = Task {
     }
 }
 
+/// Returns every joint in `pose` that isn't a finite value within
+/// `JointLimitClamp.limits`' range for its index, with why. Used to
+/// validate every measured pose this tool ever trusts as an origin -- the
+/// stand-up sequence's starting pose, and later the ramp's -- before it's
+/// ever used, since `JointLimitClamp.clamp` deliberately pulls
+/// out-of-range values back into range rather than flag them, which would
+/// otherwise let a garbage first reading (wrong topic, partial init, an
+/// all-zero `motorState`) be silently accepted as an origin.
+/// Mirrors go2-hardware-bringup's identical check.
+func invalidStartPoseJoints(_ pose: [Double]) -> [(index: Int, position: Double, reason: String)] {
+    zip(pose, JointLimitClamp.limits).enumerated().compactMap { index, pair in
+        let (position, limit) = pair
+        guard position.isFinite else { return (index, position, "not finite") }
+        guard position >= limit.min && position <= limit.max else {
+            return (index, position, "outside [\(limit.min), \(limit.max)]")
+        }
+        return nil
+    }
+}
+
+// ~0.5s at 50Hz: long enough to absorb a transient publish hiccup without
+// bailing, short enough that an operator watching a robot that never moves
+// isn't left staring at a terminal that looks healthy but has actually
+// given up. Shared by the stand-up loop and the main control loop.
+let maxConsecutivePublishFailures = 25
+
 // Resolved the same way as Task 4's Go2WalkPolicySimRunner.fixturesDirectory():
 // relative to this source file, up to the repo root, then into the checked-in
 // fixtures. Valid both for a plain source checkout and for a container image
@@ -173,68 +199,103 @@ do {
     exit(1)
 }
 
+print("[go2-walk-policy-real] waiting for the robot's first LowState to read its actual starting pose...")
+let poseWaitStart = monotonicSeconds()
+var standUpStartState: LowState?
+while !stopFlag.isSet() {
+    if let state = await latestState.current() {
+        standUpStartState = state
+        break
+    }
+    if monotonicSeconds() - poseWaitStart > connectDeadline {
+        print(
+            "[go2-walk-policy-real] never received a LowState within \(Int(connectDeadline))s after "
+                + "releasing motion control -- the robot is now uncommanded and limp. Check "
+                + "--domain/--topic-state match the robot's actual configuration.")
+        readerTask.cancel()
+        await transport.shutdown()
+        exit(1)
+    }
+    try? await Task.sleep(for: .milliseconds(20))
+}
+guard let standUpStartState else {
+    print(
+        "[go2-walk-policy-real] interrupted by Ctrl-C while waiting for the first LowState -- the "
+            + "robot is now released and uncommanded (limp).")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(0)
+}
+
+let standUpObservation = adapter.observation(
+    from: standUpStartState, stamp: RobotTime(seconds: monotonicSeconds()))
+let standUpStartPose = standUpObservation.joints.map(\.position)
+let invalidStandUpJoints = invalidStartPoseJoints(standUpStartPose)
+guard invalidStandUpJoints.isEmpty else {
+    print(
+        "[go2-walk-policy-real] measured starting pose failed validation -- refusing to run the "
+            + "stand-up sequence. No command will be sent.")
+    for joint in invalidStandUpJoints {
+        print("  joint \(joint.index): \(joint.position) (\(joint.reason))")
+    }
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(1)
+}
+print("[go2-walk-policy-real] stand-up starting pose: \(standUpStartPose)")
+
 print("[go2-walk-policy-real] running stand-up sequence...")
-let standUpSequence = Go2StandUpSequence()
-let standUpStart = monotonicSeconds()
-// `!stopFlag.isSet() &&` matches every other loop in this file -- this is
-// the most dynamically active motion this binary performs, so it must be
-// just as interruptible by Ctrl-C as the main loop below, not a 2-second
-// window where the documented "press Ctrl-C immediately" instruction does
-// nothing.
-while !stopFlag.isSet() && monotonicSeconds() - standUpStart < standUpSequence.totalDuration {
-    let (positions, standUpKp, standUpKd) = standUpSequence.command(
-        elapsed: monotonicSeconds() - standUpStart)
+let standUpSequence = Go2StandUpSequence(startPose: standUpStartPose)
+// `nil` until the first *successful* publish -- same reasoning as the main
+// loop's own `rampStart` below: `ROS2Transport.publish` creates its DDS
+// publisher lazily on first call, and with best-effort QoS anything
+// published before a subscriber matches is silently dropped. Gating the
+// clock on actual publish success (rather than a fixed wall-clock window)
+// means a slow-to-match `lowcmd` subscriber doesn't truncate the sequence
+// -- it just delays its start, exactly like the ramp below already does.
+var standUpStart: Double?
+var standUpPublishFailures = 0
+while !stopFlag.isSet() {
+    let elapsed = standUpStart.map { monotonicSeconds() - $0 } ?? 0
+    if elapsed >= standUpSequence.totalDuration { break }
+    let (positions, standUpKp, standUpKd) = standUpSequence.command(elapsed: elapsed)
     let clamped = JointLimitClamp.clamp(positions)
     let targets = clamped.map { JointTarget(position: $0, kp: standUpKp, kd: standUpKd) }
     let command = RobotCommand(stamp: RobotTime(seconds: monotonicSeconds()), joints: targets)
-    try? await transport.publish(adapter.lowCmd(from: command), topic: commandTopic)
+    do {
+        try await transport.publish(adapter.lowCmd(from: command), topic: commandTopic)
+        standUpPublishFailures = 0
+        if standUpStart == nil {
+            standUpStart = monotonicSeconds()
+            print("[go2-walk-policy-real] first stand-up publish succeeded -- stand-up clock started.")
+        }
+    } catch {
+        standUpPublishFailures += 1
+        if standUpPublishFailures == 1 {
+            print("[go2-walk-policy-real] publish to \(commandTopic) failed during stand-up: \(error)")
+        }
+        if standUpPublishFailures >= maxConsecutivePublishFailures {
+            print(
+                "[go2-walk-policy-real] \(standUpPublishFailures) consecutive publish failures "
+                    + "during stand-up -- giving up. The robot is released and uncommanded.")
+            readerTask.cancel()
+            await transport.shutdown()
+            exit(1)
+        }
+    }
     try? await Task.sleep(for: .milliseconds(20))
 }
 if stopFlag.isSet() {
     print(
         "[go2-walk-policy-real] stand-up interrupted by Ctrl-C -- stopping without entering the "
-            + "main control loop.")
+            + "main control loop. The robot is now released and uncommanded (limp).")
     readerTask.cancel()
     await transport.shutdown()
     exit(0)
 }
-// `ROS2Transport.publish` creates its DDS publisher lazily on first call,
-// so with best-effort QoS a wrong topic name or an unmatched subscriber
-// would silently drop every command the stand-up loop just sent -- with
-// `try?` swallowing any raised error too. Confirming at least one real
-// LowState actually arrived is the only way to know the publish path
-// (and the read path) are both actually alive, rather than declaring
-// victory on faith.
-guard await latestState.current() != nil else {
-    print(
-        "[go2-walk-policy-real] stand-up sequence published commands but never received any "
-            + "LowState in response -- refusing to proceed; check topic names and connectivity.")
-    readerTask.cancel()
-    await transport.shutdown()
-    exit(1)
-}
 print("[go2-walk-policy-real] stand-up sequence complete -- handing off to the soft-start ramp.")
 
 print("[go2-walk-policy-real] waiting for LowState — Ctrl-C to stop at any time.")
-
-/// Returns every joint in `pose` that isn't a finite value within
-/// `JointLimitClamp.limits`' range for its index, with why. Used only to
-/// validate the ramp's very first target — the measured starting pose —
-/// before it's ever trusted, since `JointLimitClamp.clamp` deliberately
-/// pulls out-of-range values back into range rather than flag them, which
-/// would otherwise let a garbage first reading (wrong topic, partial init,
-/// an all-zero `motorState`) be silently accepted as the ramp's origin.
-/// Mirrors go2-hardware-bringup's identical check.
-func invalidStartPoseJoints(_ pose: [Double]) -> [(index: Int, position: Double, reason: String)] {
-    zip(pose, JointLimitClamp.limits).enumerated().compactMap { index, pair in
-        let (position, limit) = pair
-        guard position.isFinite else { return (index, position, "not finite") }
-        guard position >= limit.min && position <= limit.max else {
-            return (index, position, "outside [\(limit.min), \(limit.max)]")
-        }
-        return nil
-    }
-}
 
 var history = Go2WalkPolicyObservationHistory()
 var lastClipped = [Float](repeating: 0, count: 12)
@@ -244,7 +305,6 @@ var rampStart: Double?
 var episodeStart: Double?
 let connectStart = monotonicSeconds()
 var consecutivePublishFailures = 0
-let maxConsecutivePublishFailures = 25
 
 while !stopFlag.isSet() {
     guard let state = await latestState.current() else {
