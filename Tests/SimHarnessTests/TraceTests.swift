@@ -73,9 +73,6 @@ private func tick(
         angularVelocity: angVel,
         footContacts: [true, true, true, true],
         footForces: [Double](repeating: 0, count: 4))
-    // `InlineArray` is not `Equatable` in this toolchain, so these compare
-    // element-wise rather than with `==`. That is the one real cost of
-    // holding these as inline storage instead of SIMD vectors.
-    for index in 0..<4 { #expect(tick.orientation[index] == quaternion[index]) }
-    for index in 0..<3 { #expect(tick.angularVelocity[index] == angVel[index]) }
+    #expect(tick.orientation == quaternion)
+    #expect(tick.angularVelocity == angVel)
 }
