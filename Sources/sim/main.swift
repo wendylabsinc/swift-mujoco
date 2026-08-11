@@ -218,7 +218,7 @@ case "run":
     }
 
     let effective = declaration.overriding(seeds: seedOverride, axis: axisOverride)
-    print(SweepRunner.run(effective).renderText())
+    print(await SweepRunner.run(effective).renderText())
 
 default:
     print("[sim] unknown command: \(command)")

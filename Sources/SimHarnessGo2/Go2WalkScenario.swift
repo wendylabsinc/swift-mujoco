@@ -37,7 +37,7 @@ public struct Go2WalkScenario: SimScenario {
         self.maxStepsWithoutWalkBudget = maxStepsWithoutWalkBudget
     }
 
-    public func run(conditions: Conditions) throws -> Trace {
+    public func run(conditions: Conditions) async throws -> Trace {
         // A fresh simulator per episode: MuJoCo state is not safe to reuse
         // across episodes, and reset alone does not restore everything a
         // fall can perturb.
@@ -81,7 +81,7 @@ public struct Go2WalkScenario: SimScenario {
             commandedSpeed = nil
         }
 
-        return runner.runEpisode(
+        return await runner.runEpisode(
             maxSteps: maxSteps, walkSteps: walkSteps, conditions: conditions,
             commandedSpeed: commandedSpeed
         ).trace

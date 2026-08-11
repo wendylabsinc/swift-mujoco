@@ -5,7 +5,7 @@ import Testing
 
 private struct FixedDistanceScenario: SimScenario {
     let distance: Double
-    func run(conditions: Conditions) throws -> Trace {
+    func run(conditions: Conditions) async throws -> Trace {
         func tick(time: Double, x: Double) -> Trace.Tick {
             Trace.Tick(
                 time: time,
@@ -29,22 +29,22 @@ private struct FixedDistanceScenario: SimScenario {
 private struct ThrowingOnOneSeedScenario: SimScenario {
     let badSeed: UInt64
     struct Boom: Error, CustomStringConvertible { let description = "boom" }
-    func run(conditions: Conditions) throws -> Trace {
+    func run(conditions: Conditions) async throws -> Trace {
         if conditions.seed == badSeed { throw Boom() }
         return Trace(ticks: [], conditions: conditions, terminatedEarly: false)
     }
 }
 
-@Test func runnerProducesOneOutcomePerExpandedEpisode() {
-    let report = SweepRunner.run(
+@Test func runnerProducesOneOutcomePerExpandedEpisode() async {
+    let report = await SweepRunner.run(
         ScenarioDeclaration(
             name: "s", executor: FixedDistanceScenario(distance: 1.5), axes: [:],
             seeds: 1...5, jitter: .none, metrics: [.forwardDistance]))
     #expect(report.episodeCount == 5)
 }
 
-@Test func runnerAppliesEveryDeclaredMetric() {
-    let report = SweepRunner.run(
+@Test func runnerAppliesEveryDeclaredMetric() async {
+    let report = await SweepRunner.run(
         ScenarioDeclaration(
             name: "s", executor: FixedDistanceScenario(distance: 1.5), axes: [:],
             seeds: 1...3, jitter: .none, metrics: [.forwardDistance, .fell]))
@@ -58,8 +58,8 @@ private struct ThrowingOnOneSeedScenario: SimScenario {
 }
 
 /// One bad episode must not discard the other 169.
-@Test func aThrowingEpisodeIsRecordedAndTheSweepContinues() {
-    let report = SweepRunner.run(
+@Test func aThrowingEpisodeIsRecordedAndTheSweepContinues() async {
+    let report = await SweepRunner.run(
         ScenarioDeclaration(
             name: "s", executor: ThrowingOnOneSeedScenario(badSeed: 3), axes: [:],
             seeds: 1...5, jitter: .none, metrics: [.forwardDistance]))
