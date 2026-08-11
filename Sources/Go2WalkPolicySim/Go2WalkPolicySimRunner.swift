@@ -93,10 +93,17 @@ public final class Go2WalkPolicySimRunner {
         // adding base-orientation reset is new simulator surface belonging
         // to a later sub-project. Leave it unread rather than silently
         // pretend it was honored.
-        var generator = SeededGenerator(seed: conditions.seed)
-        let jitteredPose = startPoseUnitree.map {
-            $0 + generator.symmetricJitter(magnitude: abs(conditions.jointPoseJitter))
-        }
+        //
+        // The offsets are applied directly, not re-drawn from a
+        // seeded generator here: `Conditions.derive` is the single source of
+        // randomness. Re-seeding a generator from `conditions.seed` in this
+        // runner would replay the exact stream `derive` already consumed,
+        // correlating these offsets with the other axes it draws.
+        precondition(
+            conditions.jointPoseOffsets.count == 12,
+            "Conditions.jointPoseOffsets must have 12 entries (Go2JointMap.unitreeOrder), got \(conditions.jointPoseOffsets.count)"
+        )
+        let jitteredPose = zip(startPoseUnitree, conditions.jointPoseOffsets).map(+)
         simulator.reset(
             baseHeight: 0.32 + conditions.baseHeightJitter, jointPositions: jitteredPose)
 
