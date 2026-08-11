@@ -24,6 +24,9 @@ public enum MetricSummary: Sendable, Equatable {
 
 /// Linear-interpolated percentile over an already-sorted array.
 public func percentile(_ sorted: [Double], _ fraction: Double) -> Double {
+    precondition(
+        zip(sorted, sorted.dropFirst()).allSatisfy(<=),
+        "percentile(_:_:) requires a pre-sorted array; got an unsorted one")
     guard !sorted.isEmpty else { return 0 }
     guard sorted.count > 1 else { return sorted[0] }
     let position = fraction * Double(sorted.count - 1)
@@ -38,6 +41,10 @@ public struct ScenarioReport: Sendable {
     public let episodeCount: Int
     public let failedEpisodes: [(seed: UInt64, reason: String)]
     public let summaries: [String: MetricSummary]
+    /// For each metric name, how many measured episodes contributed a value.
+    /// When a value differs from (episodeCount - failedEpisodes.count), the
+    /// metric was not reported by all measured episodes.
+    public let sampleCounts: [String: Int]
 
     public init(scenarioName: String, outcomes: [EpisodeOutcome]) {
         self.scenarioName = scenarioName
@@ -59,7 +66,9 @@ public struct ScenarioReport: Sendable {
         }
 
         var summaries: [String: MetricSummary] = [:]
+        var sampleCounts: [String: Int] = [:]
         for (name, values) in scalars {
+            sampleCounts[name] = values.count
             let sorted = values.sorted()
             summaries[name] = .percentiles(
                 min: sorted.first ?? 0,
@@ -69,24 +78,31 @@ public struct ScenarioReport: Sendable {
                 max: sorted.last ?? 0)
         }
         for (name, values) in flags {
+            sampleCounts[name] = values.count
             let rate = values.isEmpty
                 ? 0 : Double(values.filter { $0 }.count) / Double(values.count)
             summaries[name] = .rate(rate)
         }
         self.summaries = summaries
+        self.sampleCounts = sampleCounts
     }
 
     public func renderText() -> String {
         var lines = ["scenario: \(scenarioName)", "episodes: \(episodeCount)"]
+        let measuredCount = episodeCount - failedEpisodes.count
         for name in summaries.keys.sorted() {
+            let sampleCount = sampleCounts[name] ?? 0
+            let suffix = sampleCount < measuredCount
+                ? "  (from \(sampleCount) of \(measuredCount) episodes)"
+                : ""
             switch summaries[name] {
             case .percentiles(let min, let p10, let p50, let p90, let max):
                 lines.append(
                     String(
                         format: "  %-20@  min %.3f  p10 %.3f  p50 %.3f  p90 %.3f  max %.3f",
-                        name as NSString, min, p10, p50, p90, max))
+                        name as NSString, min, p10, p50, p90, max) + suffix)
             case .rate(let rate):
-                lines.append(String(format: "  %-20@  rate %.1f%%", name as NSString, rate * 100))
+                lines.append(String(format: "  %-20@  rate %.1f%%", name as NSString, rate * 100) + suffix)
             case nil:
                 continue
             }

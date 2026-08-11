@@ -95,3 +95,56 @@ private func outcome(seed: UInt64, distance: Double, fell: Bool) -> EpisodeOutco
     #expect(text.contains("forwardDistance"))
     #expect(text.contains("fell"))
 }
+
+@Test func allEpisodesReportingAMetricShowsNoSampleCountSuffix() {
+    let report = ScenarioReport(
+        scenarioName: "s",
+        outcomes: [
+            outcome(seed: 1, distance: 1.0, fell: false),
+            outcome(seed: 2, distance: 2.0, fell: false),
+            outcome(seed: 3, distance: 3.0, fell: false),
+        ])
+    // All 3 measured episodes reported forwardDistance and fell
+    #expect(report.sampleCounts["forwardDistance"] == 3)
+    #expect(report.sampleCounts["fell"] == 3)
+    let text = report.renderText()
+    // When all measured episodes report a metric, renderText() should NOT contain "of"
+    #expect(!text.contains(" of "))
+}
+
+@Test func metricMissingFromSomeEpisodesShowsSampleCountAndExcludesFromSummaries() {
+    let episodeWithoutDistance = EpisodeOutcome(
+        conditions: Conditions.derive(seed: 2, axes: [:], bounds: .none),
+        values: ["fell": .flag(false)],
+        failure: nil)
+    let report = ScenarioReport(
+        scenarioName: "s",
+        outcomes: [
+            outcome(seed: 1, distance: 5.0, fell: false),
+            episodeWithoutDistance,
+            outcome(seed: 3, distance: 15.0, fell: false),
+        ])
+    // forwardDistance reported by only 2 of 3 measured episodes
+    #expect(report.sampleCounts["forwardDistance"] == 2)
+    #expect(report.sampleCounts["fell"] == 3)
+    // Percentiles computed over 2 episodes: [5.0, 15.0]
+    guard case .percentiles(let min, _, let p50, _, let max) = report.summaries["forwardDistance"] else {
+        Issue.record("expected percentiles")
+        return
+    }
+    #expect(min == 5.0)
+    #expect(p50 == 10.0)
+    #expect(max == 15.0)
+    // renderText() includes the suffix for forwardDistance
+    let text = report.renderText()
+    #expect(text.contains("from 2 of 3 episodes"))
+    // renderText() does NOT include suffix for fell (all 3 reported it)
+    let fellLine = text.split(separator: "\n").first(where: { $0.contains("fell") }) ?? ""
+    #expect(!fellLine.contains(" of "))
+}
+
+@Test func percentilePreconditionAcceptsSortedInput() {
+    // Verify that the sorted precondition doesn't break normal, sorted input
+    #expect(percentile([1.0, 2.0, 3.0], 0.5) == 2.0)
+    #expect(percentile([0.0, 5.0, 10.0, 15.0], 0.25) == 3.75)
+}
