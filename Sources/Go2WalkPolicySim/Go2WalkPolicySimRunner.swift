@@ -141,7 +141,7 @@ public final class Go2WalkPolicySimRunner {
         // rather than by coincidence.
         func appendTerminalTick(
             time: Double, state: LowState, gravity: (Double, Double, Double),
-            basePosition: SIMD3<Double>
+            basePosition: [3 of Double]
         ) {
             ticks.append(
                 Trace.Tick(
@@ -158,13 +158,13 @@ public final class Go2WalkPolicySimRunner {
                     commandedKp: lastCommandedPositions == nil ? 0 : lastCommandedKp,
                     commandedKd: lastCommandedPositions == nil ? 0 : lastCommandedKd,
                     basePosition: basePosition,
-                    projectedGravity: SIMD3(gravity.0, gravity.1, gravity.2),
-                    orientation: SIMD4(
+                    projectedGravity: [gravity.0, gravity.1, gravity.2],
+                    orientation: [
                         Double(state.imuState.quaternion[0]), Double(state.imuState.quaternion[1]),
-                        Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])),
-                    angularVelocity: SIMD3(
+                        Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])],
+                    angularVelocity: [
                         Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
-                        Double(state.imuState.gyroscope[2])),
+                        Double(state.imuState.gyroscope[2])],
                     footContacts: (0..<4).map { state.footForce[$0] > 1 },
                     footForces: state.footForce.map { Double($0) }))
         }
@@ -193,7 +193,7 @@ public final class Go2WalkPolicySimRunner {
                 let endX = simulator.baseHorizontalPosition.x
                 appendTerminalTick(
                     time: Double(step) * Self.controlPeriodSeconds, state: state, gravity: gravity,
-                    basePosition: SIMD3(endX, simulator.baseHorizontalPosition.y, simulator.baseHeight))
+                    basePosition: [endX, simulator.baseHorizontalPosition.y, simulator.baseHeight])
                 return Go2WalkPolicySimResult(
                     forwardDisplacementMeters: endX - startX, fell: true, stepsRun: step,
                     finalBaseHeightMeters: simulator.baseHeight,
@@ -209,8 +209,8 @@ public final class Go2WalkPolicySimRunner {
                     let endX = simulator.baseHorizontalPosition.x
                     appendTerminalTick(
                         time: Double(step) * Self.controlPeriodSeconds, state: state, gravity: gravity,
-                        basePosition: SIMD3(
-                            endX, simulator.baseHorizontalPosition.y, simulator.baseHeight))
+                        basePosition: [
+                            endX, simulator.baseHorizontalPosition.y, simulator.baseHeight])
                     return Go2WalkPolicySimResult(
                         forwardDisplacementMeters: endX - startX, fell: false, stepsRun: step,
                         finalBaseHeightMeters: simulator.baseHeight,
@@ -241,16 +241,16 @@ public final class Go2WalkPolicySimRunner {
                         jointVelocities: (0..<12).map { Double(state.motorState[$0].dq) },
                         commandedPositions: clampedPositions,
                         commandedKp: kp, commandedKd: kd,
-                        basePosition: SIMD3(
+                        basePosition: [
                             simulator.baseHorizontalPosition.x,
-                            simulator.baseHorizontalPosition.y, simulator.baseHeight),
-                        projectedGravity: SIMD3(gravity.0, gravity.1, gravity.2),
-                        orientation: SIMD4(
+                            simulator.baseHorizontalPosition.y, simulator.baseHeight],
+                        projectedGravity: [gravity.0, gravity.1, gravity.2],
+                        orientation: [
                             Double(state.imuState.quaternion[0]), Double(state.imuState.quaternion[1]),
-                            Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])),
-                        angularVelocity: SIMD3(
+                            Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])],
+                        angularVelocity: [
                             Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
-                            Double(state.imuState.gyroscope[2])),
+                            Double(state.imuState.gyroscope[2])],
                         footContacts: (0..<4).map { state.footForce[$0] > 1 },
                         footForces: state.footForce.map { Double($0) }))
                 for _ in 0..<Go2Simulator.controlDecimation {
@@ -301,9 +301,11 @@ public final class Go2WalkPolicySimRunner {
             // `appendTerminalTick`, matching the lie-down branch's own
             // pre-step convention above so a walk-to-lie-down handover
             // records two different instants, not the same one twice.
-            let basePositionBeforeStep = SIMD3(
+            // Explicit type: a bare array literal would infer `[Double]`
+            // (a heap Array), not the fixed-size inline storage.
+            let basePositionBeforeStep: [3 of Double] = [
                 simulator.baseHorizontalPosition.x, simulator.baseHorizontalPosition.y,
-                simulator.baseHeight)
+                simulator.baseHeight]
             simulator.applyLowCmd(cmd)
             lastCommandedPositions = clampedTargets
             lastCommandedKp = Go2WalkPolicyAction.pdGainKp
@@ -320,13 +322,13 @@ public final class Go2WalkPolicySimRunner {
                     commandedKp: Go2WalkPolicyAction.pdGainKp,
                     commandedKd: Go2WalkPolicyAction.pdGainKd,
                     basePosition: basePositionBeforeStep,
-                    projectedGravity: SIMD3(gravity.0, gravity.1, gravity.2),
-                    orientation: SIMD4(
+                    projectedGravity: [gravity.0, gravity.1, gravity.2],
+                    orientation: [
                         Double(state.imuState.quaternion[0]), Double(state.imuState.quaternion[1]),
-                        Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])),
-                    angularVelocity: SIMD3(
+                        Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])],
+                    angularVelocity: [
                         Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
-                        Double(state.imuState.gyroscope[2])),
+                        Double(state.imuState.gyroscope[2])],
                     footContacts: (0..<4).map { state.footForce[$0] > 1 },
                     footForces: state.footForce.map { Double($0) }))
 
@@ -364,7 +366,7 @@ public final class Go2WalkPolicySimRunner {
         appendTerminalTick(
             time: Double(maxSteps) * Self.controlPeriodSeconds, state: finalState,
             gravity: projectedGravity(orientation: finalOrientation),
-            basePosition: SIMD3(endX, simulator.baseHorizontalPosition.y, simulator.baseHeight))
+            basePosition: [endX, simulator.baseHorizontalPosition.y, simulator.baseHeight])
         return Go2WalkPolicySimResult(
             forwardDisplacementMeters: endX - startX, fell: false, stepsRun: maxSteps,
             finalBaseHeightMeters: simulator.baseHeight,

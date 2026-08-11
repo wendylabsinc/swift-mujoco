@@ -27,7 +27,7 @@ extension Metric {
         guard let start = trace.startBasePosition, let end = trace.endBasePosition else {
             return .scalar(0)
         }
-        return .scalar(end.x - start.x)
+        return .scalar(end[0] - start[0])
     }
 
     /// Reads the flag the runner set via `Go2WalkPolicyFallDetector`
@@ -39,7 +39,7 @@ extension Metric {
     }
 
     public static let finalBaseHeight = Metric(name: "finalBaseHeight") { trace in
-        .scalar(trace.endBasePosition?.z ?? 0)
+        .scalar(trace.endBasePosition?[2] ?? 0)
     }
 
     public static let peakJointVelocity = Metric(name: "peakJointVelocity") { trace in

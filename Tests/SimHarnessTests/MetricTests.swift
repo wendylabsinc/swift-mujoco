@@ -14,10 +14,10 @@ private func trace(
                 ? velocities[index] : [Double](repeating: 0, count: 12),
             commandedPositions: [Double](repeating: 0, count: 12),
             commandedKp: 20, commandedKd: 0.5,
-            basePosition: SIMD3(position.x, 0, position.z),
-            projectedGravity: SIMD3(0, 0, -1),
-            orientation: SIMD4(1, 0, 0, 0),
-            angularVelocity: SIMD3(0, 0, 0),
+            basePosition: [position.x, 0, position.z],
+            projectedGravity: [0, 0, -1],
+            orientation: [1, 0, 0, 0],
+            angularVelocity: [0, 0, 0],
             footContacts: [true, true, true, true],
             footForces: [Double](repeating: 0, count: 4))
     }

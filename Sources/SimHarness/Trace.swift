@@ -15,13 +15,13 @@ public struct Trace: Sendable {
         public var commandedPositions: [Double]
         public var commandedKp: Double
         public var commandedKd: Double
-        public var basePosition: SIMD3<Double>
-        public var projectedGravity: SIMD3<Double>
+        public var basePosition: [3 of Double]
+        public var projectedGravity: [3 of Double]
         /// Base orientation as a quaternion, (w, x, y, z) — matching the
         /// order `unitree_go/IMUState.quaternion` uses.
-        public var orientation: SIMD4<Double>
+        public var orientation: [4 of Double]
         /// Base angular velocity (rad/s), body frame.
-        public var angularVelocity: SIMD3<Double>
+        public var angularVelocity: [3 of Double]
         /// Foot contact states, 4 entries (FR, FL, RR, RL) in `Go2JointMap.unitreeOrder`.
         /// A convenience derived from `footForces` at a threshold of 1.0 N --
         /// not a second, independently-recorded signal. A metric that needs
@@ -45,8 +45,8 @@ public struct Trace: Sendable {
         public init(
             time: Double, jointPositions: [Double], jointVelocities: [Double],
             commandedPositions: [Double], commandedKp: Double, commandedKd: Double,
-            basePosition: SIMD3<Double>, projectedGravity: SIMD3<Double>,
-            orientation: SIMD4<Double>, angularVelocity: SIMD3<Double>, footContacts: [Bool],
+            basePosition: [3 of Double], projectedGravity: [3 of Double],
+            orientation: [4 of Double], angularVelocity: [3 of Double], footContacts: [Bool],
             footForces: [Double]
         ) {
             self.time = time
@@ -82,6 +82,6 @@ public struct Trace: Sendable {
         guard let first = ticks.first, let last = ticks.last else { return 0 }
         return last.time - first.time
     }
-    public var startBasePosition: SIMD3<Double>? { ticks.first?.basePosition }
-    public var endBasePosition: SIMD3<Double>? { ticks.last?.basePosition }
+    public var startBasePosition: [3 of Double]? { ticks.first?.basePosition }
+    public var endBasePosition: [3 of Double]? { ticks.last?.basePosition }
 }
