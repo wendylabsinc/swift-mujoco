@@ -122,6 +122,23 @@ final class StopFlag: @unchecked Sendable {
 }
 let stopFlag = StopFlag()
 
+/// Set by the background motion-control watch when a service takes the
+/// motors back mid-run. Read once per control tick, like `stopFlag`.
+final class ReclaimFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var serviceName: String?
+    func set(_ name: String) { lock.lock(); if serviceName == nil { serviceName = name }; lock.unlock() }
+    func reclaimedBy() -> String? { lock.lock(); defer { lock.unlock() }; return serviceName }
+}
+let reclaimFlag = ReclaimFlag()
+
+/// How often the run re-asks the switcher whether anything has taken the
+/// motors back. A cheap read, and 1s is far tighter than the seconds-long
+/// window in which a contested run does visible damage, while adding
+/// negligible traffic next to a 50Hz LowCmd stream.
+let motionRecheckInterval: Duration = .seconds(1)
+
+
 signal(SIGINT, SIG_IGN)
 let sigintSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
 sigintSource.setEventHandler {
@@ -316,6 +333,34 @@ if modeName.isEmpty {
     print("[go2-walk-policy-real] motion control released.")
 }
 
+// From here until the run ends, keep asking whether anything has taken the
+// motors back. Startup releases whatever was active and verifies it went
+// away -- but that only establishes exclusivity at t=0, and a release is
+// not permanent. Observed on a real Go2: a run that started clean ended up
+// contesting the motors with something else and published LowCmd into that
+// contest for its whole duration, silently.
+//
+// Deliberately concurrent with the control loop, never inline in it: a
+// checkMode() round trip can take seconds (it retries on a 250ms interval
+// against a 10s deadline), and blocking a 50Hz control tick on a DDS RPC
+// would be its own hazard. The loop only reads a flag.
+let motionWatchTask = Task {
+    while !stopFlag.isSet(), reclaimFlag.reclaimedBy() == nil {
+        try? await Task.sleep(for: motionRecheckInterval)
+        guard !stopFlag.isSet() else { return }
+        let result: Result<(form: String, name: String), any Error>
+        do {
+            result = .success(try await motionSwitcher.checkMode())
+        } catch {
+            result = .failure(error)
+        }
+        if case .reclaimed(let serviceName) = MotionControlWatch.decide(result) {
+            reclaimFlag.set(serviceName)
+            return
+        }
+    }
+}
+
 print("[go2-walk-policy-real] waiting for the robot's first LowState to read its actual starting pose...")
 let poseWaitStart = monotonicSeconds()
 var standUpStartState: LowState?
@@ -330,6 +375,7 @@ while !stopFlag.isSet() {
                 + "releasing motion control -- the robot is now uncommanded and limp. Check "
                 + "--domain/--topic-state match the robot's actual configuration.")
         readerTask.cancel()
+        motionWatchTask.cancel()
         await transport.shutdown()
         exit(1)
     }
@@ -340,6 +386,7 @@ guard let standUpStartState else {
         "[go2-walk-policy-real] interrupted by Ctrl-C while waiting for the first LowState -- the "
             + "robot is now released and uncommanded (limp).")
     readerTask.cancel()
+    motionWatchTask.cancel()
     await transport.shutdown()
     exit(0)
 }
@@ -361,6 +408,7 @@ guard invalidStandUpJoints.isEmpty else {
         print("  joint \(joint.index): \(joint.position) (\(joint.reason))")
     }
     readerTask.cancel()
+    motionWatchTask.cancel()
     await transport.shutdown()
     exit(1)
 }
@@ -378,6 +426,17 @@ let standUpSequence = Go2StandUpSequence(startPose: standUpStartPose)
 var standUpStart: Double?
 var standUpPublishFailures = 0
 while !stopFlag.isSet() {
+    // Something took the motors back. Stop publishing rather than
+    // compete for them -- same no-final-command philosophy as Ctrl-C and
+    // the watchdog, because a robot with two controllers is the hazard the
+    // startup release exists to prevent.
+    if let reclaimedBy = reclaimFlag.reclaimedBy() {
+        print(
+            "[go2-walk-policy-real] motion-control service '\(reclaimedBy)' became active again "
+                + "mid-run -- stopping rather than contesting the motors. The robot will hold "
+                + "its last commanded targets until its own firmware timeout.")
+        break
+    }
     let elapsed = standUpStart.map { monotonicSeconds() - $0 } ?? 0
     if elapsed >= standUpSequence.totalDuration { break }
     let (positions, standUpKp, standUpKd) = standUpSequence.command(elapsed: elapsed)
@@ -401,6 +460,7 @@ while !stopFlag.isSet() {
                 "[go2-walk-policy-real] \(standUpPublishFailures) consecutive publish failures "
                     + "during stand-up -- giving up. The robot is released and uncommanded.")
             readerTask.cancel()
+            motionWatchTask.cancel()
             await transport.shutdown()
             exit(1)
         }
@@ -412,6 +472,7 @@ if stopFlag.isSet() {
         "[go2-walk-policy-real] stand-up interrupted by Ctrl-C -- stopping without entering the "
             + "main control loop. The robot is now released and uncommanded (limp).")
     readerTask.cancel()
+    motionWatchTask.cancel()
     await transport.shutdown()
     exit(0)
 }
@@ -440,6 +501,17 @@ let connectStart = monotonicSeconds()
 var consecutivePublishFailures = 0
 
 while !stopFlag.isSet() {
+    // Something took the motors back. Stop publishing rather than
+    // compete for them -- same no-final-command philosophy as Ctrl-C and
+    // the watchdog, because a robot with two controllers is the hazard the
+    // startup release exists to prevent.
+    if let reclaimedBy = reclaimFlag.reclaimedBy() {
+        print(
+            "[go2-walk-policy-real] motion-control service '\(reclaimedBy)' became active again "
+                + "mid-run -- stopping rather than contesting the motors. The robot will hold "
+                + "its last commanded targets until its own firmware timeout.")
+        break
+    }
     guard let state = await latestState.current() else {
         if monotonicSeconds() - connectStart > connectDeadline {
             print("[go2-walk-policy-real] never received a LowState within \(Int(connectDeadline))s.")
@@ -620,5 +692,6 @@ while !stopFlag.isSet() {
 }
 
 readerTask.cancel()
+motionWatchTask.cancel()
 print("[go2-walk-policy-real] stopped publishing. Exiting.")
 await transport.shutdown()
