@@ -1,24 +1,77 @@
 # Stagefile.go2-walk-policy-real
 #
-# NOT currently used for deployment -- kept for later, same reason as the repo's
-# other Stagefile (go2-network-bridge's): the wendy CLI reads exactly one
-# Stagefile per project, named build.stagefile.yaml, so making this the active
-# build path means choosing which of this repo's products that one file builds.
+# NOT currently the deployment path -- Dockerfile.go2-walk-policy-real is, and
+# it is what has actually been built and deployed to woof.local
+# (`wendy run --dockerfile Dockerfile.go2-walk-policy-real`). This file is the
+# Stagefile equivalent of it, kept ready for the day it can be made active.
+#
+# Why it is parked, verified against wendy 2026.08.10-054004 rather than
+# assumed: the CLI finds a Stagefile by *detection only*, at exactly one
+# filename per project directory -- the literal `build.stagefile.yaml`. No
+# glob, no `Stagefile`, no `--stagefile` flag, and --dockerfile cannot name one
+# (it is regex-validated to Dockerfile/Containerfile names, and `wendy build`'s
+# own docs say "`--dockerfile build.stagefile.yaml` is not supported -- the
+# Stagefile is picked up by detection, not by an explicit override"). A detected
+# Stagefile also outranks a Dockerfile in the same directory. So there is no
+# per-invocation selection between two Stagefiles the way --dockerfile gives it
+# between two Dockerfiles: renaming this file to build.stagefile.yaml would take
+# the repo's other product (go2-network-bridge, see ./Stagefile) off its build
+# path, and would make bare `wendy run` in this directory build the walk policy
+# instead of the bridge. An explicit `--dockerfile Dockerfile.x` still wins --
+# the CLI returns early on a requested Dockerfile and never consults the
+# Stagefile -- so existing explicit invocations would not silently change.
 # See docs/superpowers/plans/2026-08-09-go2-walk-policy-port.md.
 #
-# Two claims in this header used to be wrong and are worth not re-deriving:
-# there is no Dockerfile.go2-walk-policy-real (it does not exist in this repo),
-# and cyclonedds-dev is *not* unavailable here -- that is a jammy/arm64 problem,
-# and this builds on noble, where apt has it. No from-source build is needed.
+# Stale claims that used to be in this header, corrected: (1) there *is* a
+# Dockerfile.go2-walk-policy-real -- it exists and is the working build; (2)
+# Stagefile support is no longer unreleased -- the released CLI above compiles
+# this file (that was true when ./Stagefile's header was written, not now).
+# Still true: cyclonedds-dev is available on noble, so no from-source build is
+# needed -- the unavailability is a jammy/arm64 problem only.
 #
-# It was, however, missing a workdir: a build stage's RUN executes in the
-# stage's workdir, and a stage declaring none has no WORKDIR at all, so
-# `swift build` ran in / while the source sat in /app and failed with
-# "Could not find Package.swift". It was also single-stage, which put the whole
-# Swift toolchain and every object file in the deployed image.
+# Four things this file gets right that a naive translation does not, each
+# checked against the compiled output (`Dockerfile.generated`, which the CLI
+# writes next to the Stagefile) rather than guessed:
 #
-# SAFETY: same as before -- do not add --confirm-real-motion to the entrypoint
-# exec below if this is ever made the active deployment path.
+#  - Fixtures. The binary locates its policy weights via a #filePath-relative
+#    path baked in at compile time (Sources/go2-walk-policy-real/main.swift's
+#    `fixturesDirectory`), i.e. literally
+#    /app/Tests/Go2WalkPolicyTests/Fixtures/go2-walk-policy for a build whose
+#    workdir is /app. There is no env var or flag to override it, so an image
+#    with only the binary starts and then exits 1 on "failed to load the walk
+#    policy network". The runtime stage must carry that tree at that exact
+#    path -- ~7MB, not the multi-GB checkout trees the second stage exists to
+#    drop.
+#  - Explicit copy paths, not `paths: [.]`. The Stagefile compiler *derives*
+#    the build context's ignore file from the declared copy paths and writes it
+#    as Dockerfile.generated.dockerignore -- which replaces this repo's own
+#    .dockerignore rather than combining with it (measured: a 64MB file under
+#    .build/ was still transferred with `paths: [.]` and `**/.build/` in
+#    .dockerignore). With `paths: [.]` the context here is the whole 28GB
+#    working tree (.build 4.1GB, .worktrees 18GB). Naming Package.swift,
+#    Package.resolved, Sources and Tests makes it ~8MB and needs no
+#    .dockerignore at all. Tests/ is not optional even ignoring the fixtures:
+#    SwiftPM validates every declared target's directory, including the test
+#    targets, before it will build any product.
+#  - user: root. The compiler's default is a distroless-style `USER 65532`;
+#    a Dockerfile with no USER runs as root. The deployment that is known to
+#    work on the robot is the root one, so this declares it explicitly rather
+#    than shipping an unvalidated uid change alongside CycloneDDS/iceoryx
+#    shared memory and host networking.
+#  - workdir + two stages. A build stage's RUN executes in the stage's workdir,
+#    and a stage declaring none has no WORKDIR at all, so `swift build` ran in /
+#    while the source sat in /app and failed with "Could not find Package.swift".
+#    Single-stage put the whole Swift toolchain and every object file in the
+#    deployed image.
+#
+# SAFETY: --confirm-real-motion is deliberately NOT in the entrypoint below, and
+# CONFIRM_REAL_MOTION is deliberately not set anywhere in this file. The default
+# invocation must refuse to command the robot and exit; the confirmation must be
+# supplied live by a present human, per invocation (`wendy run --env
+# CONFIRM_REAL_MOTION=1`). Baking it into a standing container default would let
+# any restart-on-failure/restart-unless-stopped policy silently re-arm
+# autonomous walking on every crash-restart cycle -- exactly what the gate
+# exists to prevent. Do not add it here if this ever becomes the active path.
 version: 1
 stages:
   - name: builder
@@ -29,8 +82,14 @@ stages:
         packages: [cyclonedds-dev]
     copy:
       - from: local
-        paths: [.]
+        paths: [Package.swift, Package.resolved]
         dest: /app/
+      - from: local
+        paths: [Sources]
+        dest: /app/Sources
+      - from: local
+        paths: [Tests]
+        dest: /app/Tests
     build:
       lang: swift
       product: go2-walk-policy-real
@@ -44,5 +103,9 @@ stages:
       - from: builder
         paths: [/app/.build/release/go2-walk-policy-real]
         dest: /app/go2-walk-policy-real
+      - from: builder
+        paths: [/app/Tests/Go2WalkPolicyTests/Fixtures/go2-walk-policy]
+        dest: /app/Tests/Go2WalkPolicyTests/Fixtures/go2-walk-policy
+    user: root
     entrypoint:
       exec: [/app/go2-walk-policy-real]
