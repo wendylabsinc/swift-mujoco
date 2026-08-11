@@ -136,7 +136,11 @@ var targets: [Target] = [
     .executableTarget(
         name: "Go2WalkPolicyDemo", dependencies: ["Go2WalkPolicySim"], path: "Sources/go2-walk-policy-demo"),
     .executableTarget(
-        name: "Sim", dependencies: ["SimHarness", "SimHarnessGo2", "Go2WalkPolicySim"],
+        name: "Sim",
+        dependencies: [
+            "SimHarness", "SimHarnessGo2", "Go2WalkPolicySim",
+            .product(name: "ArgumentParser", package: "swift-argument-parser"),
+        ],
         path: "Sources/sim"),
     .executableTarget(
         name: "Go2WalkPolicyReal",
@@ -181,6 +185,13 @@ var dependencies: [Package.Dependency] = [
     // WiFi. See https://github.com/Joannis/swift-ros2/tree/fix/process-global-domain-interface-isolation.
     // Revert to the upstream `from:` once the fix is released.
     .package(url: "https://github.com/Joannis/swift-ros2", revision: "c17f74929d1debb1fe9c06ca24bbf3314944e271"),
+    // Pinned exactly, not `from:`, for the same reproducibility reason as
+    // mlx-swift below: this is the CLI surface for tools operated next to a
+    // robot, so a transitive minor bump silently changing help text, error
+    // wording, or parsing edge cases between two people's builds is a
+    // reproducibility risk worth ruling out entirely, not worth the
+    // convenience of automatic patch/minor updates.
+    .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.7.0"),
 ]
 
 // The MLX-backed RL demo is opt-in via `MUJOCO_RL_DEMO=1`, NOT `#if os(macOS)`.
