@@ -17,12 +17,19 @@ public struct Trace: Sendable {
         public var commandedKd: Double
         public var basePosition: SIMD3<Double>
         public var projectedGravity: SIMD3<Double>
+        /// Base orientation as a quaternion, (w, x, y, z) — matching the
+        /// order `unitree_go/IMUState.quaternion` uses.
+        public var orientation: SIMD4<Double>
+        /// Base angular velocity (rad/s), body frame.
+        public var angularVelocity: SIMD3<Double>
+        /// Foot contact states, 4 entries (FR, FL, RR, RL) in `Go2JointMap.unitreeOrder`.
         public var footContacts: [Bool]
 
         public init(
             time: Double, jointPositions: [Double], jointVelocities: [Double],
             commandedPositions: [Double], commandedKp: Double, commandedKd: Double,
-            basePosition: SIMD3<Double>, projectedGravity: SIMD3<Double>, footContacts: [Bool]
+            basePosition: SIMD3<Double>, projectedGravity: SIMD3<Double>,
+            orientation: SIMD4<Double>, angularVelocity: SIMD3<Double>, footContacts: [Bool]
         ) {
             self.time = time
             self.jointPositions = jointPositions
@@ -32,6 +39,8 @@ public struct Trace: Sendable {
             self.commandedKd = commandedKd
             self.basePosition = basePosition
             self.projectedGravity = projectedGravity
+            self.orientation = orientation
+            self.angularVelocity = angularVelocity
             self.footContacts = footContacts
         }
     }
@@ -48,7 +57,10 @@ public struct Trace: Sendable {
         self.terminatedEarly = terminatedEarly
     }
 
-    public var duration: Double { ticks.last?.time ?? 0 }
+    public var duration: Double {
+        guard let first = ticks.first, let last = ticks.last else { return 0 }
+        return last.time - first.time
+    }
     public var startBasePosition: SIMD3<Double>? { ticks.first?.basePosition }
     public var endBasePosition: SIMD3<Double>? { ticks.last?.basePosition }
 }
