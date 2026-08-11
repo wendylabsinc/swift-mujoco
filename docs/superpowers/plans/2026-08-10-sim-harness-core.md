@@ -33,7 +33,7 @@
 | `Sources/SimHarness/Report.swift` | Percentiles, rates, `ScenarioReport`, text rendering |
 | `Sources/SimHarness/SweepRunner.swift` | Runs a declaration's episodes, collects results, tolerates per-episode failure |
 | `Sources/SimHarnessGo2/Go2WalkScenario.swift` | `SimScenario` conformance wrapping `Go2WalkPolicySimRunner`, incl. jitter application |
-| `Sources/sim/main.swift` | CLI: `list`, `run --scenario`, `--format` |
+| `Sources/sim/main.swift` | CLI: `list`, `run --scenario` |
 | `Tests/SimHarnessTests/*` | Pure tests, no MuJoCo |
 | `Tests/SimHarnessGo2Tests/Go2WalkScenarioTests.swift` | One MuJoCo-backed integration test |
 
@@ -327,8 +327,12 @@ git commit -m "feat(sim-harness): Conditions with pure seed derivation"
 **Interfaces:**
 - Consumes: `Conditions` from Task 2.
 - Produces:
-  - `struct Trace.Tick: Sendable { var time: Double; var jointPositions: [Double]; var jointVelocities: [Double]; var commandedPositions: [Double]; var commandedKp: Double; var commandedKd: Double; var basePosition: SIMD3<Double>; var projectedGravity: SIMD3<Double>; var footContacts: [Bool] }`
+  - `struct Trace.Tick: Sendable { var time: Double; var jointPositions: [Double]; var jointVelocities: [Double]; var commandedPositions: [Double]; var commandedKp: Double; var commandedKd: Double; var basePosition: SIMD3<Double>; var projectedGravity: SIMD3<Double>; var orientation: SIMD4<Double>; var angularVelocity: SIMD3<Double>; var footContacts: [Bool] }`
   - `struct Trace: Sendable { var ticks: [Tick]; var conditions: Conditions; var terminatedEarly: Bool; var duration: Double; var startBasePosition: SIMD3<Double>?; var endBasePosition: SIMD3<Double>? }`
+
+**Amended after Task 3's review, with the human partner's ruling — these supersede the code shown further down in this task:**
+- `duration` is **elapsed** time, `last.time - first.time`, not the last tick's absolute time. Absolute end time silently misreports whenever a tick stream starts at a non-zero time.
+- `Tick` carries `orientation: SIMD4<Double>` (quaternion, w/x/y/z, matching `unitree_go/IMUState.quaternion`) and `angularVelocity: SIMD3<Double>`, positioned between `projectedGravity` and `footContacts`. Without them `projectedGravity` is yaw-invariant, so no later metric could recover heading — defeating the point of trace-first. Every `Trace.Tick(...)` construction in Tasks 4, 7 and 8 includes both.
 
 Note: `SIMD3<Double>` rather than a tuple, because tuples are not `Equatable`/`Sendable`-friendly and metrics need to compare and store these.
 
@@ -349,6 +353,8 @@ private func tick(time: Double, x: Double, z: Double) -> Trace.Tick {
         commandedKp: 20, commandedKd: 0.5,
         basePosition: SIMD3(x, 0, z),
         projectedGravity: SIMD3(0, 0, -1),
+        orientation: SIMD4(1, 0, 0, 0),
+        angularVelocity: SIMD3(0, 0, 0),
         footContacts: [true, true, true, true])
 }
 
@@ -494,6 +500,8 @@ private func trace(
             commandedKp: 20, commandedKd: 0.5,
             basePosition: SIMD3(position.x, 0, position.z),
             projectedGravity: SIMD3(0, 0, -1),
+            orientation: SIMD4(1, 0, 0, 0),
+            angularVelocity: SIMD3(0, 0, 0),
             footContacts: [true, true, true, true])
     }
     return Trace(
@@ -1101,6 +1109,8 @@ private struct FixedDistanceScenario: SimScenario {
                 commandedKp: 20, commandedKd: 0.5,
                 basePosition: SIMD3(x, 0, 0.3),
                 projectedGravity: SIMD3(0, 0, -1),
+                orientation: SIMD4(1, 0, 0, 0),
+                angularVelocity: SIMD3(0, 0, 0),
                 footContacts: [true, true, true, true])
         }
         return Trace(
@@ -1209,6 +1219,17 @@ git commit -m "feat(sim-harness): sweep runner tolerating per-episode failure"
 - Consumes: `Trace` from Task 3.
 - Produces: `Go2WalkPolicySimResult.trace: Trace` — the existing scalar fields stay, so every current caller and test keeps working.
 
+**Amended after Task 8's review, with the human partner's ruling — this supersedes the tick-recording code and the count assertion shown below:**
+
+N control steps produce **N+1** state boundaries, so N ticks cannot pin both ends of an episode. The shipped-then-corrected version sampled `basePosition` after the physics step while every other field came from the top of the loop, which produced three sampling conventions in one trace. Measured consequences: the first per-tick Δx was 2.14× the second while the robot was accelerating from rest, a duplicated `basePosition` appeared at the walk→lie-down handover, `duration` under-reported by one control period on every episode, and trace-vs-scalar disagreed by 1.95 mm (displacement) and 2.35 mm (final height) on lie-down episodes — via the normal end-of-loop return, where no test looked.
+
+The contract is therefore:
+- **Every tick is a coherent whole-robot snapshot at `time = step * controlPeriodSeconds`** — all fields, `basePosition` included, read before the command is applied and before decimation.
+- **One terminal tick is appended at each of the three return sites**, capturing the final state. Its `commanded*` fields repeat the last command actually applied, which is physically true because the PD target is held until superseded.
+- **`ticks.count == maxSteps + 1`** on a budget-exhausted episode. Both endpoints then match the runner's scalars exactly, on all three return paths.
+
+Tasks 9 and 10 read traces produced under this contract.
+
 `Go2WalkPolicySim` gains a `SimHarness` dependency for the `Trace` type. This does not violate the no-MuJoCo rule for `SimHarness` — the dependency points *from* the MuJoCo target *to* the pure one.
 
 - [ ] **Step 1: Add the dependency**
@@ -1294,6 +1315,12 @@ Immediately after `simulator.applyLowCmd(...)` in **both** the lie-down branch a
                             simulator.baseHorizontalPosition.x,
                             simulator.baseHorizontalPosition.y, simulator.baseHeight),
                         projectedGravity: SIMD3(gravity.0, gravity.1, gravity.2),
+                        orientation: SIMD4(
+                            Double(state.imuState.quaternion[0]), Double(state.imuState.quaternion[1]),
+                            Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])),
+                        angularVelocity: SIMD3(
+                            Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
+                            Double(state.imuState.gyroscope[2])),
                         footContacts: (0..<4).map { state.footForce[$0] > 1 }))
 ```
 
@@ -1312,6 +1339,12 @@ In the policy branch, after `simulator.step()` loop:
                         simulator.baseHorizontalPosition.x,
                         simulator.baseHorizontalPosition.y, simulator.baseHeight),
                     projectedGravity: SIMD3(gravity.0, gravity.1, gravity.2),
+                    orientation: SIMD4(
+                        Double(state.imuState.quaternion[0]), Double(state.imuState.quaternion[1]),
+                        Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])),
+                    angularVelocity: SIMD3(
+                        Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
+                        Double(state.imuState.gyroscope[2])),
                     footContacts: (0..<4).map { state.footForce[$0] > 1 }))
 ```
 
@@ -1701,10 +1734,16 @@ Replace the `go2-walk-calibration` bullet in "What's here" with:
       swift run -c release sim run --scenario walk-only
       swift run -c release sim run --scenario walk-then-stop --seeds 1 --from 108 --to 140 --by 2
 
-  Known gap: `Conditions.yawJitter` is derived but not yet applied —
-  `Go2Simulator.reset` takes base height and joint positions only, so
-  base-orientation jitter waits for the simulator surface added in
-  sub-project 3.
+  Known gap, closed during the final review wave: `Conditions.yawJitter`
+  was derived but not applied at the time this task was written —
+  `Go2Simulator.reset` took base height and joint positions only, so
+  base-orientation jitter waited for the simulator surface added in
+  sub-project 3. `Go2Simulator.reset` now also accepts `yaw:`, and
+  `Go2WalkPolicySimRunner.runEpisode` passes `conditions.yawJitter`
+  through to it, so this axis is genuinely exercised. That change moved
+  the `walk-then-stop` forward-distance range measured elsewhere in this
+  plan and in `docs/go2-walk-policy-real-checklist.md` — re-measure rather
+  than trusting either doc's older numbers by eye.
 ```
 
 - [ ] **Step 5: Verify the whole suite and the executable**
@@ -1731,6 +1770,6 @@ git commit -m "feat(sim-harness): sim executable replacing go2-walk-calibration"
 
 **Spec coverage:** `SimScenario` (Task 5), `Conditions` + pure seed derivation (Tasks 1–2), `Trace` (Tasks 3, 8), metrics as reductions with the closed `MetricValue` enum (Task 4), `ScenarioDeclaration` distinct from the protocol (Task 5), sweep as axes × seeds (Task 5), percentiles for scalars and rates for flags (Task 6), per-episode failure tolerance (Tasks 6–7), failing seeds reported for reproduction (Task 6), initial-condition jitter with no new simulator surface (Task 9), CLI without a plugin (Task 10), `go2-walk-calibration` folded in (Task 10), `SimHarness` free of MuJoCo (Task 1 target has no dependencies).
 
-**Known deviation from the spec, recorded deliberately:** the spec lists `yawJitter` in `Conditions` for sub-project 1. It is derived but not applied, because `Go2Simulator.reset` exposes no base-orientation parameter and adding one is new simulator surface that belongs with sub-project 3's `MjModel` work. Task 9 Step 4 and the README note both record this.
+**Known deviation from the spec, closed during the final review wave:** the spec lists `yawJitter` in `Conditions` for sub-project 1. At the time this plan was written it was derived but not applied, because `Go2Simulator.reset` exposed no base-orientation parameter and adding one was new simulator surface that belonged with sub-project 3's `MjModel` work. Task 9 Step 4 and a README note both recorded this at the time. Sub-project 3 has since landed a `yaw:` parameter on `Go2Simulator.reset`, `Go2WalkPolicySimRunner.runEpisode` now passes `conditions.yawJitter` through to it, and the README note that flagged the gap was removed once it closed — this plan keeps the history instead of erasing it. See `docs/go2-walk-policy-real-checklist.md` for the re-measured numbers this unblocked.
 
 **Type consistency:** `Conditions.derive(seed:axes:bounds:)` is used with that signature in Tasks 2, 3, 5, 6, 8, 9, 10. `Trace(ticks:conditions:terminatedEarly:)` matches across Tasks 3, 7, 8, 9. `Metric.reduce` returns `MetricValue` in Tasks 4, 6, 7. `ScenarioDeclaration(name:executor:axes:seeds:jitter:metrics:)` matches across Tasks 5, 7, 10. `runEpisode(maxSteps:walkSteps:conditions:)` matches between Tasks 8, 9.

@@ -87,21 +87,59 @@ expires:
 4. Publishing stops. The robot is already resting folded, so the firmware
    command timeout costs it nothing.
 
-**Do not shorten step 1 or 2.** Folding straight out of a trot was
-measured in sim to topple the robot in **6 of 17 runs (35%)** — the body
-keeps moving over its planted feet and pitches forward. Decelerating first
-took that to **0 of 17**, with the robot consistently ending folded at
-0.077–0.112m base height.
+**Do not shorten step 1 or 2.** Folding straight out of a trot — no
+deceleration ramp at all — was measured in sim to topple the robot in **6
+of 17 runs (35%)**: the body keeps moving over its planted feet and
+pitches forward. Decelerating first took that to **0 of 17**, with the
+robot consistently ending folded at what was then a 0.077–0.112m base
+height band.
+
+**The 35% figure is historical and not reproducible by any shipped
+scenario.** It predates `Go2WalkPolicyStopRamp`: `Go2WalkPolicySimRunner`
+now constructs a stop ramp unconditionally
+(`Sources/Go2WalkPolicySim/Go2WalkPolicySimRunner.swift`), so every walk
+budget decelerates before folding and there is no code path, scenario, or
+flag left that reproduces a straight-into-lie-down measurement. That is by
+design — the whole point of the stop ramp is that this failure mode no
+longer exists — but it means 35% is a record of what used to happen, not
+a number you can re-derive today by running anything in this repo.
 
 **The distance is open-loop and imprecise.** The robot has no odometry. The
 budget is converted to time using a forward speed measured *in sim*
 (~0.68 m/s — note the policy does **not** achieve the 1.5 m/s in its own
 command vector). Worse, the stop maneuver's own displacement is not
-repeatable: across budgets from 2.16s to 2.80s the final distance ranged
-0.854m to 1.884m, because how far the robot travels while braking depends
-on where in the gait cycle the budget expired. Treat `--walk-distance` as
+repeatable: across budgets from 2.16s to 2.80s the final distance is not a
+single number, because how far the robot travels while braking depends on
+where in the gait cycle the budget expired. Treat `--walk-distance` as
 "roughly this far," give it more clearance than you think it needs, and
 expect the real robot to differ from sim again on top of that.
+
+**What actually reproduces, measured 2026-08-11 against the shipped code**
+(`export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig`, then `swift run -c
+release sim run --scenario <name>` — see the `sim` bullet in the README):
+
+- **0% fall rate** — `walk-then-stop`, default seeds (`1...5`, 85 episodes
+  swept over the `walkSteps` 108...140-by-2 axis): `fell rate 0.0%`.
+- **~0.68 m/s walking speed** — `walk-only` (a single unjittered,
+  budget-free episode): 4.124m forward over the fixed 6.000s episode,
+  4.124 / 6.000 = 0.687 m/s.
+- **Final base height after folding, 0.077–0.110m** (min–max) —
+  `walk-then-stop`, default seeds. Not the 0.077–0.112m band cited above:
+  that band predates yaw jitter being wired into `Conditions` and is
+  stale.
+- **Forward distance while braking, 0.696–1.957m** (min–max, all 85
+  default-seed episodes), or **0.871–1.957m** with `--seeds 1` (one
+  episode per budget step, no seed-to-seed variation). Both ranges are
+  wider than the previously cited 0.854–1.884m: yaw jitter is now
+  genuinely applied during the stop (`Conditions.yawJitter`, closed during
+  the final review wave — see the sim-harness-core plan doc), which moves
+  how far the robot travels while braking. Re-run the command above
+  yourself before trusting either range by eye; it is cheap and seeded.
+
+The 35% figure is deliberately **not** on this list: it is a historical,
+pre-deceleration measurement with no scenario behind it, not something
+`sim` reproduces or ever will, since the code path that produced it no
+longer exists by design.
 
 ## What to expect on a detected fall
 

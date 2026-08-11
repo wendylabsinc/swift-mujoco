@@ -101,17 +101,29 @@ constrains Apple platforms, and Linux is where this actually deploys.
   forward displacement/fall outcome; a human-watchable counterpart to the
   automated `Go2WalkPolicySimRunnerTests` proof that the port walks forward
   ≥1m without falling. Unconditional — no MLX dependency.
-- `go2-walk-calibration` — sweeps walk budgets through `Go2WalkPolicySim`
-  and prints what the robot actually does: distance walked, what the stop
-  maneuver costs, final base height, and the fall rate across the sweep.
-  This is where the numbers in `go2-walk-policy-real`'s `--walk-distance`
-  conversion and the checklist's warnings come from — measured, not
-  derived. Deliberately an executable rather than a test: it asserts
-  nothing, and a full sweep takes ~35s. Use `-c release`.
+- `sim` — runs declared simulation scenarios across a sweep of seeded
+  conditions and reports percentile metrics (distance, fall rate, final
+  base height, peak joint velocity). This is where the numbers in
+  `go2-walk-policy-real`'s `--walk-distance` conversion and the checklist's
+  warnings come from — measured, seeded and reproducible. Every episode is
+  reproducible from its seed, which failed episodes report. Use
+  `-c release`.
 
-      swift run -c release go2-walk-calibration                    # default sweep
-      swift run -c release go2-walk-calibration --walk-only        # walking distance alone
-      swift run -c release go2-walk-calibration --from 50 --to 500 --by 50
+      swift run -c release sim list
+      swift run -c release sim run --scenario walk-then-stop
+      swift run -c release sim run --scenario walk-budget-sweep
+      swift run -c release sim run --scenario walk-only
+      swift run -c release sim run --scenario walk-then-stop --seed 4242
+
+  Three scenarios: `walk-then-stop` sweeps the same `walkSteps` axis
+  `walk-budget-sweep` does, but over a different range and with jitter
+  applied -- `walk-then-stop` covers 108...140 by 2 (2.16-2.80s budgets)
+  across 5 jittered seeds, while `walk-budget-sweep` covers 50...500 by 50
+  (1-10s budgets) with a single unjittered seed, reproducing the original
+  deterministic measurements; `walk-only` is axis-free -- no budget, no
+  stop, just walking for a fixed episode length -- for a walking-speed
+  measurement the other two cannot give cleanly, since they always end by
+  decelerating and folding.
 
 - `go2-walk-policy-real` — runs the same ported policy against a real (or
   loopback) Go2 over DDS, reusing `go2-hardware-bringup`'s soft-start ramp,

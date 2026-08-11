@@ -22,8 +22,9 @@ private func resolvedModelPath() throws -> String? {
 /// controlled when the commands stop, not toppled by a mid-stride freeze.
 ///
 /// 110 walk steps is 2.20s at the 50Hz control rate -- the measured 1.5m
-/// point (see WalkDistanceCalibrationTests) -- and the budget after it is
-/// generous enough to cover the full 3.5s lie-down.
+/// point (reproduce with `swift run -c release sim run --scenario
+/// walk-budget-sweep`) -- and the budget after it is generous enough to
+/// cover the full 3.5s lie-down.
 @Test func walkBudgetEndsWithTheRobotFoldedOnTheGroundAndNotFallen() throws {
     guard let modelXMLPath = try resolvedModelPath() else { return }
     let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
@@ -36,9 +37,9 @@ private func resolvedModelPath() throws -> String? {
     // after decelerating and folding ranged 0.854m to 1.884m, because how
     // far the robot travels while braking depends on where in the gait
     // cycle the budget expired. Walking distance alone IS repeatable
-    // (~0.68 m/s, see WalkDistanceCalibrationTests); the stop is not, and
-    // asserting a tight band here would be asserting a precision this
-    // open-loop approach does not have.
+    // (~0.68 m/s, reproduce with `swift run -c release sim run --scenario
+    // walk-only`); the stop is not, and asserting a tight band here would
+    // be asserting a precision this open-loop approach does not have.
     #expect(
         result.forwardDisplacementMeters >= 0.8,
         "expected to end up meaningfully ahead of the start, got \(result.forwardDisplacementMeters)m")
