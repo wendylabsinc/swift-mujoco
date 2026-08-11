@@ -75,3 +75,31 @@ public struct ScenarioDeclaration: Sendable {
         }
     }
 }
+
+extension ScenarioDeclaration {
+    /// Returns a copy with the seed range and/or a named axis replaced.
+    /// Passing `nil` for either leaves that part of the declaration alone,
+    /// so overriding one never discards the other -- this is the piece a
+    /// CLI's flag parsing needs to get right and could not be unit-tested
+    /// where it previously lived, in an executable target with no tests.
+    ///
+    /// An axis name not already present in `axes` is added rather than
+    /// rejected: `axes` is already a `[String: AxisRange]`, so "set the
+    /// value for this key" is just the dictionary's own semantics, and it
+    /// keeps this non-throwing. Every caller passes a fixed, known axis
+    /// name (the `sim` CLI always overrides "walkSteps"), so this only
+    /// matters for a genuinely new axis, which then crosses into the sweep
+    /// like any other.
+    public func overriding(
+        seeds: ClosedRange<UInt64>? = nil,
+        axis: (name: String, range: AxisRange)? = nil
+    ) -> ScenarioDeclaration {
+        var newAxes = axes
+        if let axis {
+            newAxes[axis.name] = axis.range
+        }
+        return ScenarioDeclaration(
+            name: name, executor: executor, axes: newAxes,
+            seeds: seeds ?? self.seeds, jitter: jitter, metrics: metrics)
+    }
+}

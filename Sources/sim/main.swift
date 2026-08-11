@@ -57,6 +57,25 @@ func declarations() -> [ScenarioDeclaration] {
     ]
 }
 
+/// A numeric flag whose value fails to parse is an error, never a silent
+/// fallback to some default -- a report that looks authoritative while
+/// quietly ignoring what was typed is worse than refusing to run.
+func parseDoubleOrExit(flag: String, raw: String) -> Double {
+    guard let value = Double(raw) else {
+        print("[sim] --\(flag) expects a number, got '\(raw)'")
+        exit(2)
+    }
+    return value
+}
+
+func parseUInt64OrExit(flag: String, raw: String) -> UInt64 {
+    guard let value = UInt64(raw) else {
+        print("[sim] --\(flag) expects a whole number, got '\(raw)'")
+        exit(2)
+    }
+    return value
+}
+
 guard let command = arguments.first else {
     print("""
         sim -- run declared simulation scenarios and report measured behavior.
@@ -65,7 +84,8 @@ guard let command = arguments.first else {
           sim run --scenario <name> [--seeds <n>] [--from <n> --to <n> --by <n>]
 
         --seeds overrides the seed count; --from/--to/--by override the
-        walkSteps axis. Both exist so a failing episode can be re-run alone.
+        walkSteps axis and must all be given together. Both exist so a
+        failing episode can be re-run alone.
         """)
     exit(0)
 }
@@ -78,20 +98,18 @@ case "list":
 
 case "run":
     var scenarioName: String?
-    var seedCount: UInt64?
-    var from: Double?
-    var to: Double?
-    var by: Double?
+    var seedsRaw: String?
+    var fromRaw: String?
+    var toRaw: String?
+    var byRaw: String?
     var index = 1
     while index < arguments.count {
         switch arguments[index] {
         case "--scenario": index += 1; if index < arguments.count { scenarioName = arguments[index] }
-        case "--seeds":
-            index += 1
-            if index < arguments.count { seedCount = UInt64(arguments[index]) }
-        case "--from": index += 1; if index < arguments.count { from = Double(arguments[index]) }
-        case "--to": index += 1; if index < arguments.count { to = Double(arguments[index]) }
-        case "--by": index += 1; if index < arguments.count { by = Double(arguments[index]) }
+        case "--seeds": index += 1; if index < arguments.count { seedsRaw = arguments[index] }
+        case "--from": index += 1; if index < arguments.count { fromRaw = arguments[index] }
+        case "--to": index += 1; if index < arguments.count { toRaw = arguments[index] }
+        case "--by": index += 1; if index < arguments.count { byRaw = arguments[index] }
         default:
             print("[sim] unknown argument: \(arguments[index])")
             exit(2)
@@ -102,23 +120,48 @@ case "run":
         print("[sim] --scenario is required")
         exit(2)
     }
-    guard var declaration = declarations().first(where: { $0.name == scenarioName }) else {
+    guard let declaration = declarations().first(where: { $0.name == scenarioName }) else {
         print("[sim] no scenario named '\(scenarioName)'")
         exit(2)
     }
-    if let seedCount {
-        declaration = ScenarioDeclaration(
-            name: declaration.name, executor: declaration.executor, axes: declaration.axes,
-            seeds: 1...max(1, seedCount), jitter: declaration.jitter,
-            metrics: declaration.metrics)
+
+    // --seeds is independent of the --from/--to/--by trio: overriding one
+    // must not discard the other, so each is resolved into its own
+    // optional and only `overriding` combines them.
+    var seedOverride: ClosedRange<UInt64>?
+    if let seedsRaw {
+        let seedCount = parseUInt64OrExit(flag: "seeds", raw: seedsRaw)
+        seedOverride = 1...max(1, seedCount)
     }
-    if let from, let to, let by {
-        declaration = ScenarioDeclaration(
-            name: declaration.name, executor: declaration.executor,
-            axes: ["walkSteps": .range(from...to, by: by)], seeds: declaration.seeds,
-            jitter: declaration.jitter, metrics: declaration.metrics)
+
+    // The trio is all-or-nothing: partial presence (as when a caller
+    // typos one of the three) must not be silently treated as "no
+    // override" -- that is exactly the bug this replaced.
+    let trioRaws = [fromRaw, toRaw, byRaw]
+    let trioPresentCount = trioRaws.filter { $0 != nil }.count
+    var axisOverride: (name: String, range: AxisRange)?
+    if trioPresentCount > 0 {
+        guard trioPresentCount == 3, let fromRaw, let toRaw, let byRaw else {
+            print(
+                "[sim] --from/--to/--by must all be given together (got \(trioPresentCount) of 3)")
+            exit(2)
+        }
+        let from = parseDoubleOrExit(flag: "from", raw: fromRaw)
+        let to = parseDoubleOrExit(flag: "to", raw: toRaw)
+        let by = parseDoubleOrExit(flag: "by", raw: byRaw)
+        guard by > 0 else {
+            print("[sim] --by must be positive, got '\(byRaw)'")
+            exit(2)
+        }
+        guard from <= to else {
+            print("[sim] --from ('\(fromRaw)') must not be greater than --to ('\(toRaw)')")
+            exit(2)
+        }
+        axisOverride = (name: "walkSteps", range: .range(from...to, by: by))
     }
-    print(SweepRunner.run(declaration).renderText())
+
+    let effective = declaration.overriding(seeds: seedOverride, axis: axisOverride)
+    print(SweepRunner.run(effective).renderText())
 
 default:
     print("[sim] unknown command: \(command)")
