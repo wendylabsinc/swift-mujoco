@@ -1,5 +1,5 @@
 {
-  "originHash" : "89ed8018be0b86204ef085ee5a9aa89e78686d64e02bfa95417cc82c8e7dd88e",
+  "originHash" : "81dc78690d82ecd7abf7252111cde1543e14484878cf6d8cce163827172e580f",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -132,8 +132,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/wendylabsinc/swift-json-schema.git",
       "state" : {
-        "revision" : "35a5acba0079c333fcdc296581589e71199cfe1c",
-        "version" : "0.2.0"
+        "revision" : "02deb484ee0424fdc30aec8df52d0b5b2bc2f1e3",
+        "version" : "0.2.1"
       }
     },
     {
