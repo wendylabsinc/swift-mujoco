@@ -47,8 +47,10 @@ public struct Trace: Sendable {
 
     public var ticks: [Tick]
     public var conditions: Conditions
-    /// True when the episode ended before its step budget -- e.g. the fall
-    /// detector triggered. A *result*, not an error.
+    /// True when the fall detector triggered. A successful lie-down also
+    /// ends before the step budget but is not a fall, so this is `false`
+    /// there -- `Metric.fell` reads this directly, so a completed fold
+    /// must not read as a phantom fall. A *result*, not an error.
     public var terminatedEarly: Bool
 
     public init(ticks: [Tick], conditions: Conditions, terminatedEarly: Bool) {

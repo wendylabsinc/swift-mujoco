@@ -99,6 +99,59 @@ public final class Go2WalkPolicySimRunner {
                 terminatedEarly: terminatedEarly)
         }
 
+        // Tracks the PD target most recently sent to the simulator, so the
+        // terminal tick appended at each return site (`appendTerminalTick`
+        // below) can report the command still in effect when the episode
+        // ended -- a PD target holds until superseded, so repeating it is
+        // physically true, not a guess.
+        var lastCommandedPositions: [Double]?
+        var lastCommandedKp: Double = 0
+        var lastCommandedKd: Double = 0
+
+        // N executed control steps produce N+1 recorded state boundaries:
+        // state_0 straight out of reset, state_1 after the first physics
+        // step, ..., state_N after the last. The loop body below appends
+        // one tick per iteration using the PRE-step boundary (state_0
+        // through state_{N-1} for an N-iteration episode) -- see the
+        // `basePositionBeforeStep` comment further down. This function
+        // appends the missing final boundary (state_N, or wherever an
+        // early return lands) at each of the three return sites, so
+        // `trace.startBasePosition`/`trace.endBasePosition` land on
+        // exactly the same instants `startX`/`endX`/`finalBaseHeightMeters`
+        // do -- with N+1 ticks total, both ends match by construction
+        // rather than by coincidence.
+        func appendTerminalTick(
+            time: Double, state: LowState, gravity: (Double, Double, Double),
+            basePosition: SIMD3<Double>
+        ) {
+            ticks.append(
+                Trace.Tick(
+                    time: time,
+                    jointPositions: (0..<12).map { Double(state.motorState[$0].q) },
+                    jointVelocities: (0..<12).map { Double(state.motorState[$0].dq) },
+                    // Repeats the last PD target actually applied -- see
+                    // the comment on `lastCommandedPositions` above. If no
+                    // command was EVER applied (a fall detected at step 0,
+                    // before the loop's first `applyLowCmd`), there is no
+                    // target to repeat: record the robot's own resting
+                    // joint positions with zero gains, matching the
+                    // physical fact that no active control had yet been
+                    // asserted, rather than fabricating a target.
+                    commandedPositions: lastCommandedPositions
+                        ?? (0..<12).map { Double(state.motorState[$0].q) },
+                    commandedKp: lastCommandedPositions == nil ? 0 : lastCommandedKp,
+                    commandedKd: lastCommandedPositions == nil ? 0 : lastCommandedKd,
+                    basePosition: basePosition,
+                    projectedGravity: SIMD3(gravity.0, gravity.1, gravity.2),
+                    orientation: SIMD4(
+                        Double(state.imuState.quaternion[0]), Double(state.imuState.quaternion[1]),
+                        Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])),
+                    angularVelocity: SIMD3(
+                        Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
+                        Double(state.imuState.gyroscope[2])),
+                    footContacts: (0..<4).map { state.footForce[$0] > 1 }))
+        }
+
         var lieDown: Go2LieDownSequence?
         var lieDownStartStep = 0
         // Deceleration runs *through* the policy: it keeps producing joint
@@ -117,6 +170,9 @@ public final class Go2WalkPolicySimRunner {
 
             if Go2WalkPolicyFallDetector.isFallen(projectedGravity: gravity) {
                 let endX = simulator.baseHorizontalPosition.x
+                appendTerminalTick(
+                    time: Double(step) * Self.controlPeriodSeconds, state: state, gravity: gravity,
+                    basePosition: SIMD3(endX, simulator.baseHorizontalPosition.y, simulator.baseHeight))
                 return Go2WalkPolicySimResult(
                     forwardDisplacementMeters: endX - startX, fell: true, stepsRun: step,
                     finalBaseHeightMeters: simulator.baseHeight,
@@ -130,25 +186,39 @@ public final class Go2WalkPolicySimRunner {
                 let elapsed = Double(step - lieDownStartStep) * Self.controlPeriodSeconds
                 if elapsed >= sequence.totalDuration {
                     let endX = simulator.baseHorizontalPosition.x
+                    appendTerminalTick(
+                        time: Double(step) * Self.controlPeriodSeconds, state: state, gravity: gravity,
+                        basePosition: SIMD3(
+                            endX, simulator.baseHorizontalPosition.y, simulator.baseHeight))
                     return Go2WalkPolicySimResult(
                         forwardDisplacementMeters: endX - startX, fell: false, stepsRun: step,
                         finalBaseHeightMeters: simulator.baseHeight,
                         trace: trace(terminatedEarly: false))
                 }
                 let (positions, kp, kd) = sequence.command(elapsed: elapsed)
-                let targets = JointLimitClamp.clamp(positions).map {
+                let clampedPositions = JointLimitClamp.clamp(positions)
+                let targets = clampedPositions.map {
                     JointTarget(position: $0, kp: kp, kd: kd)
                 }
                 let command = RobotCommand(
                     stamp: RobotTime(seconds: Double(step) * Self.controlPeriodSeconds),
                     joints: targets)
                 simulator.applyLowCmd(adapter.lowCmd(from: command))
+                lastCommandedPositions = clampedPositions
+                lastCommandedKp = kp
+                lastCommandedKd = kd
+                // Base position captured here, before this iteration's
+                // decimation loop runs below, so it's the PRE-step boundary
+                // (state at time `step`) -- the same convention the policy
+                // branch uses (see `basePositionBeforeStep` there), so a
+                // walk-to-lie-down handover records two genuinely different
+                // instants rather than the same one twice.
                 ticks.append(
                     Trace.Tick(
                         time: Double(step) * Self.controlPeriodSeconds,
                         jointPositions: (0..<12).map { Double(state.motorState[$0].q) },
                         jointVelocities: (0..<12).map { Double(state.motorState[$0].dq) },
-                        commandedPositions: JointLimitClamp.clamp(positions),
+                        commandedPositions: clampedPositions,
                         commandedKp: kp, commandedKd: kd,
                         basePosition: SIMD3(
                             simulator.baseHorizontalPosition.x,
@@ -197,16 +267,25 @@ public final class Go2WalkPolicySimRunner {
             let command = RobotCommand(
                 stamp: RobotTime(seconds: Double(step) * Self.controlPeriodSeconds), joints: targets)
             let cmd = adapter.lowCmd(from: command)
-            // Captured before this step's physics runs: for step 0 this is
-            // exactly the reset pose `startX` was measured from (nothing has
-            // moved yet), so the first tick's basePosition can be pinned to
-            // it below. Every other tick uses the post-step reading a few
-            // lines down, so mid-episode samples still reflect where each
-            // command actually left the robot.
+            // Captured before this step's physics runs, matching every
+            // other field in this tick (`state`, `gravity`, `unitreeQ`,
+            // ...): every tick is a coherent snapshot of the whole robot at
+            // `time = step * controlPeriodSeconds`, taken before that
+            // step's command has had any physical effect. For step 0 this
+            // is exactly the reset pose `startX` was measured from, so
+            // `trace.startBasePosition == startX` falls out with no special
+            // case. The boundary one step later (and wherever the episode
+            // actually ends) is captured separately by
+            // `appendTerminalTick`, matching the lie-down branch's own
+            // pre-step convention above so a walk-to-lie-down handover
+            // records two different instants, not the same one twice.
             let basePositionBeforeStep = SIMD3(
                 simulator.baseHorizontalPosition.x, simulator.baseHorizontalPosition.y,
                 simulator.baseHeight)
             simulator.applyLowCmd(cmd)
+            lastCommandedPositions = clampedTargets
+            lastCommandedKp = Go2WalkPolicyAction.pdGainKp
+            lastCommandedKd = Go2WalkPolicyAction.pdGainKd
             for _ in 0..<Go2Simulator.controlDecimation {
                 simulator.step()
             }
@@ -218,19 +297,7 @@ public final class Go2WalkPolicySimRunner {
                     commandedPositions: clampedTargets,
                     commandedKp: Go2WalkPolicyAction.pdGainKp,
                     commandedKd: Go2WalkPolicyAction.pdGainKd,
-                    // `ticks.isEmpty` (equivalently `step == 0`) is the one
-                    // tick whose *start* boundary is what
-                    // `forwardDisplacementMeters` measures from -- see the
-                    // comment on `basePositionBeforeStep` above. Every
-                    // subsequent tick, including the very last one (which
-                    // lines up with `endX` because nothing runs between its
-                    // append and the loop's final read), uses the post-step
-                    // reading.
-                    basePosition: ticks.isEmpty
-                        ? basePositionBeforeStep
-                        : SIMD3(
-                            simulator.baseHorizontalPosition.x,
-                            simulator.baseHorizontalPosition.y, simulator.baseHeight),
+                    basePosition: basePositionBeforeStep,
                     projectedGravity: SIMD3(gravity.0, gravity.1, gravity.2),
                     orientation: SIMD4(
                         Double(state.imuState.quaternion[0]), Double(state.imuState.quaternion[1]),
@@ -260,7 +327,21 @@ public final class Go2WalkPolicySimRunner {
             }
         }
 
+        // All maxSteps iterations completed; the last one appended its tick
+        // using the PRE-step boundary (state_{maxSteps-1}), so a fresh read
+        // here captures the POST-step boundary (state_maxSteps) the loop
+        // never recorded -- matching endX/finalBaseHeightMeters exactly,
+        // since nothing runs between this read and those two.
         let endX = simulator.baseHorizontalPosition.x
+        let finalState = simulator.lowState()
+        let finalOrientation = (
+            Double(finalState.imuState.quaternion[0]), Double(finalState.imuState.quaternion[1]),
+            Double(finalState.imuState.quaternion[2]), Double(finalState.imuState.quaternion[3])
+        )
+        appendTerminalTick(
+            time: Double(maxSteps) * Self.controlPeriodSeconds, state: finalState,
+            gravity: projectedGravity(orientation: finalOrientation),
+            basePosition: SIMD3(endX, simulator.baseHorizontalPosition.y, simulator.baseHeight))
         return Go2WalkPolicySimResult(
             forwardDisplacementMeters: endX - startX, fell: false, stepsRun: maxSteps,
             finalBaseHeightMeters: simulator.baseHeight,
