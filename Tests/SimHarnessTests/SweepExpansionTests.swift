@@ -65,3 +65,17 @@ private func declaration(
         axes: ["a": .values([1, 2]), "b": .values([10, 20])], seeds: 1...2)
     #expect(declared.expand() == declared.expand())
 }
+
+/// Pins the actual order, not merely that two calls agree. Swift's
+/// Dictionary iteration order is stable within a process, so a
+/// same-process A/B comparison passes with or without the sort in
+/// `expand()` -- only an explicit expected sequence catches its removal.
+@Test func expansionOrdersAxesAlphabeticallyByName() {
+    let expanded = declaration(
+        axes: ["b": .values([10, 20]), "a": .values([1, 2])], seeds: 1...1
+    ).expand()
+
+    #expect(expanded.count == 4)
+    #expect(expanded.map { $0.axes["a"] } == [1, 1, 2, 2])
+    #expect(expanded.map { $0.axes["b"] } == [10, 20, 10, 20])
+}
