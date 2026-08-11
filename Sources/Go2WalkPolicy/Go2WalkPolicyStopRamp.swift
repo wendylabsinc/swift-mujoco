@@ -26,7 +26,23 @@ public struct Go2WalkPolicyStopRamp {
 
     public var totalDuration: Double { Self.decelerationDuration + Self.settleDuration }
 
-    public init() {}
+    /// The velocity this ramp eases down FROM -- whatever the run is
+    /// actually cruising at, which is not necessarily the gait command's
+    /// built-in 1.5.
+    ///
+    /// Reading the fixed value while a run cruises slower would make the
+    /// "deceleration" accelerate the robot up to 1.5 first, which is both
+    /// the opposite of stopping and most dangerous in exactly the
+    /// calm-walk case a lower cruise exists to serve.
+    private let cruiseXVelocity: Float
+
+    /// - Parameter cruiseXVelocity: the forward velocity the run has been
+    ///   commanding. Defaults to the gait command's own, so existing
+    ///   callers are unaffected. Zero is meaningful: a run standing in
+    ///   place has nothing to decelerate, and the ramp is then flat.
+    public init(cruiseXVelocity: Float = Go2WalkPolicyGaitCommand.cruiseXVelocity) {
+        self.cruiseXVelocity = cruiseXVelocity
+    }
 
     /// - Returns: the forward velocity to place at index 0 of the command
     ///   vector this tick, easing from the cruising command to zero.
@@ -34,7 +50,7 @@ public struct Go2WalkPolicyStopRamp {
         let clampedElapsed = max(0, elapsed)
         guard clampedElapsed < Self.decelerationDuration else { return 0 }
         let progress = Float(clampedElapsed / Self.decelerationDuration)
-        return Go2WalkPolicyGaitCommand.cruiseXVelocity * (1 - progress)
+        return cruiseXVelocity * (1 - progress)
     }
 
     /// Whether the robot can be considered stationary and ready to be

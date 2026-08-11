@@ -70,9 +70,15 @@ public final class Go2WalkPolicySimRunner {
     ///     `go2-walk-policy-real` does with `--walk-distance`/
     ///     `--walk-seconds`, so the fold can be exercised in sim before it
     ///     ever runs on hardware.
+    /// - Parameter commandedSpeed: forward velocity commanded to the
+    ///   policy while cruising. `nil` uses the gait command's own trained
+    ///   value. Zero holds a stationary stand. This is the same knob
+    ///   `go2-walk-policy-real --speed` turns, so a sim sweep over it
+    ///   measures what that flag actually does.
     public func runEpisode(
         maxSteps: Int, walkSteps: Int? = nil,
-        conditions: Conditions = Conditions.derive(seed: 0, axes: [:], bounds: .none)
+        conditions: Conditions = Conditions.derive(seed: 0, axes: [:], bounds: .none),
+        commandedSpeed: Float? = nil
     ) -> Go2WalkPolicySimResult {
         // Go2Simulator.reset(jointPositions:) takes unitreeOrder (it indexes
         // qposAddressForJoint, itself built in unitreeOrder — see
@@ -168,7 +174,11 @@ public final class Go2WalkPolicySimRunner {
         // Deceleration runs *through* the policy: it keeps producing joint
         // targets, just under a shrinking velocity command. Only once it
         // has settled to a stationary stand does the lie-down take over.
-        let stopRamp = Go2WalkPolicyStopRamp()
+        // Eases down from whatever this episode cruises at, not the gait
+        // command's fixed value -- otherwise a slow episode would speed UP
+        // to 1.5 before stopping.
+        let cruiseSpeed = commandedSpeed ?? Go2WalkPolicyGaitCommand.cruiseXVelocity
+        let stopRamp = Go2WalkPolicyStopRamp(cruiseXVelocity: cruiseSpeed)
         var stopRampStartStep: Int?
 
         for step in 0..<maxSteps {
@@ -262,7 +272,7 @@ public final class Go2WalkPolicySimRunner {
                 lastClippedAction: lastClipped, secondToLastClippedAction: secondToLastClipped,
                 elapsedSeconds: Double(step) * Self.controlPeriodSeconds,
                 commandedXVelocity: stopRampElapsed.map { stopRamp.commandedXVelocity(elapsed: $0) }
-                    ?? Go2WalkPolicyGaitCommand.cruiseXVelocity)
+                    ?? cruiseSpeed)
             history.append(observation)
 
             let rawActions = network.act(observationHistory: history.flattened)

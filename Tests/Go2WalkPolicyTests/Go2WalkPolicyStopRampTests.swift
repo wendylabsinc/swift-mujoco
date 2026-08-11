@@ -69,3 +69,49 @@ import Testing
     let scaled = Go2WalkPolicyGaitCommand.scaled(xVelocity: Go2WalkPolicyGaitCommand.cruiseXVelocity)
     #expect(scaled == Go2WalkPolicyGaitCommand.scaled)
 }
+
+// MARK: - Parameterised cruise velocity
+
+/// The ramp must ease down from whatever the run is actually cruising at.
+/// Reading the fixed 1.5 while the run cruises at 0.5 would make the
+/// "deceleration" *accelerate* the robot to 1.5 first -- the opposite of
+/// what a stop is for, and most dangerous in exactly the calm-walk case
+/// the override exists to serve.
+@Test func stopRampBeginsAtAnOverriddenCruiseVelocity() {
+    let ramp = Go2WalkPolicyStopRamp(cruiseXVelocity: 0.5)
+    #expect(ramp.commandedXVelocity(elapsed: 0) == 0.5)
+}
+
+@Test func anOverriddenRampStillReachesZeroAndStaysThere() {
+    let ramp = Go2WalkPolicyStopRamp(cruiseXVelocity: 0.5)
+    #expect(abs(ramp.commandedXVelocity(elapsed: Go2WalkPolicyStopRamp.decelerationDuration)) < 1e-6)
+    #expect(abs(ramp.commandedXVelocity(elapsed: ramp.totalDuration)) < 1e-6)
+}
+
+@Test func anOverriddenRampDecreasesMonotonically() {
+    let ramp = Go2WalkPolicyStopRamp(cruiseXVelocity: 0.5)
+    var previous = Float.greatestFiniteMagnitude
+    for step in 0...20 {
+        let elapsed = Double(step) / 20.0 * Go2WalkPolicyStopRamp.decelerationDuration
+        let velocity = ramp.commandedXVelocity(elapsed: elapsed)
+        #expect(velocity <= previous)
+        previous = velocity
+    }
+}
+
+/// Standing still: the run cruises at zero, so the deceleration phase has
+/// nothing to decelerate and must be a no-op rather than a step change.
+@Test func aZeroCruiseRampIsFlatAtZeroThroughout() {
+    let ramp = Go2WalkPolicyStopRamp(cruiseXVelocity: 0)
+    for elapsed in [0.0, 0.25, 0.5, 1.0, 1.5] {
+        #expect(ramp.commandedXVelocity(elapsed: elapsed) == 0)
+    }
+}
+
+/// The no-argument initialiser must keep meaning what it meant, so every
+/// existing caller and the default run are unaffected.
+@Test func theDefaultRampStillUsesTheGaitCommandsOwnCruiseVelocity() {
+    #expect(
+        Go2WalkPolicyStopRamp().commandedXVelocity(elapsed: 0)
+            == Go2WalkPolicyGaitCommand.cruiseXVelocity)
+}

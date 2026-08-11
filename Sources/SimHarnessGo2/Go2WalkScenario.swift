@@ -1,4 +1,5 @@
 // Sources/SimHarnessGo2/Go2WalkScenario.swift
+import Go2WalkPolicy
 import Go2WalkPolicySim
 import SimHarness
 
@@ -61,8 +62,28 @@ public struct Go2WalkScenario: SimScenario {
             walkSteps = nil
         }
         let maxSteps = walkSteps.map { $0 + Self.tailSteps } ?? (maxStepsWithoutWalkBudget ?? Self.tailSteps)
+
+        // An optional "speed" axis sweeps the commanded forward velocity --
+        // the same quantity go2-walk-policy-real's --speed sets. Absent
+        // means the gait command's own trained value.
+        let commandedSpeed: Float?
+        if let rawSpeed = conditions.axes["speed"] {
+            guard rawSpeed.isFinite, rawSpeed >= 0,
+                rawSpeed <= Double(Go2WalkPolicyGaitCommand.cruiseXVelocity)
+            else {
+                throw Go2WalkScenarioError(
+                    description:
+                        "conditions.axes[\"speed\"] = \(rawSpeed) is outside "
+                        + "0...\(Go2WalkPolicyGaitCommand.cruiseXVelocity) m/s")
+            }
+            commandedSpeed = Float(rawSpeed)
+        } else {
+            commandedSpeed = nil
+        }
+
         return runner.runEpisode(
-            maxSteps: maxSteps, walkSteps: walkSteps, conditions: conditions
+            maxSteps: maxSteps, walkSteps: walkSteps, conditions: conditions,
+            commandedSpeed: commandedSpeed
         ).trace
     }
 }

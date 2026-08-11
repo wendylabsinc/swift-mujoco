@@ -46,6 +46,16 @@ var confirmedRealMotion = ProcessInfo.processInfo.environment["CONFIRM_REAL_MOTI
 let measuredSimSpeedMetersPerSecond = 0.681
 var walkDistanceMeters: Double? = 1.5
 var walkSecondsOverride: Double?
+/// Forward velocity commanded to the policy. `nil` means the gait
+/// command's own trained value (1.5). Lower is calmer; ZERO makes the
+/// robot hold a stationary stand for the whole budget, which is the
+/// lowest-risk hardware test available -- the full stand-up, policy,
+/// deceleration and fold sequence with no ground covered.
+///
+/// This is a command the policy was TRAINED across, not an override
+/// bolted onto its output, so a lower value produces a genuinely slower
+/// gait rather than a degraded one.
+var commandedSpeedOverride: Float?
 
 var index = 0
 while index < arguments.count {
@@ -60,6 +70,19 @@ while index < arguments.count {
     case "--walk-seconds":
         index += 1
         if index < arguments.count { walkSecondsOverride = Double(arguments[index]) }
+    case "--speed":
+        index += 1
+        guard index < arguments.count, let value = Float(arguments[index]), value.isFinite,
+            value >= 0, value <= Go2WalkPolicyGaitCommand.cruiseXVelocity
+        else {
+            print(
+                "[go2-walk-policy-real] --speed expects a number in "
+                    + "0...\(Go2WalkPolicyGaitCommand.cruiseXVelocity) m/s "
+                    + "(0 stands in place), got "
+                    + "'\(index < arguments.count ? arguments[index] : "")'")
+            exit(2)
+        }
+        commandedSpeedOverride = value
     default:
         print("[go2-walk-policy-real] unknown argument: \(arguments[index])")
         exit(2)
@@ -83,10 +106,19 @@ guard confirmedRealMotion else {
 //
 // `--walk-seconds` wins over `--walk-distance` when both are given: it is
 // the directly-specified quantity, while distance is derived.
+let commandedSpeed = commandedSpeedOverride ?? Go2WalkPolicyGaitCommand.cruiseXVelocity
 let walkDuration: Double
 if let seconds = walkSecondsOverride {
     walkDuration = seconds
     print(String(format: "[go2-walk-policy-real] walk budget: %.2fs (explicit).", seconds))
+} else if commandedSpeed == 0 {
+    // A distance target at zero commanded velocity has no meaning, and
+    // silently converting one would produce a budget the robot cannot
+    // satisfy by standing still. Make the operator say what they meant.
+    print(
+        "[go2-walk-policy-real] refusing to start: --speed 0 stands in place, so --walk-distance "
+            + "has nothing to convert. Use --walk-seconds to say how long to stand.")
+    exit(2)
 } else {
     let distance = walkDistanceMeters ?? 1.5
     walkDuration = distance / measuredSimSpeedMetersPerSecond
@@ -94,9 +126,24 @@ if let seconds = walkSecondsOverride {
         String(
             format:
                 "[go2-walk-policy-real] walk budget: %.2fs for ~%.2fm, assuming the %.3f m/s "
-                + "measured in SIM. This is open-loop -- the robot has no odometry and cannot "
-                + "confirm the distance actually travelled.",
+                + "measured in SIM at the default commanded speed. This is open-loop -- the robot "
+                + "has no odometry and cannot confirm the distance travelled. MEASURED ON REAL "
+                + "HARDWARE 2026-08-11: the robot covered roughly TWICE the sim-derived estimate, "
+                + "so expect materially more travel than the figure above and give it room.",
             walkDuration, distance, measuredSimSpeedMetersPerSecond))
+}
+if commandedSpeed == 0 {
+    print(
+        String(
+            format: "[go2-walk-policy-real] commanded speed 0 m/s -- holding a stationary stand "
+                + "for %.2fs, then lying down. No forward travel.", walkDuration))
+} else if commandedSpeedOverride != nil {
+    print(
+        String(
+            format: "[go2-walk-policy-real] commanded speed %.2f m/s (default is %.2f). Sim's "
+                + "distance conversion above was measured at the DEFAULT speed and does not apply "
+                + "here -- prefer --walk-seconds when overriding speed.",
+            commandedSpeed, Go2WalkPolicyGaitCommand.cruiseXVelocity))
 }
 
 let rampDuration = 3.0
@@ -491,7 +538,7 @@ var episodeStart: Double?
 /// which is what makes the handover to `lieDown` safe. See
 /// `Go2WalkPolicyStopRamp`: folding straight out of a trot toppled the
 /// robot in 35% of sim runs; decelerating first dropped that to 0.
-let stopRamp = Go2WalkPolicyStopRamp()
+let stopRamp = Go2WalkPolicyStopRamp(cruiseXVelocity: commandedSpeed)
 var stopRampStart: Double?
 /// Set once the robot is stationary, and driven to completion from there.
 /// Non-nil means the policy is no longer in control.
@@ -625,7 +672,7 @@ while !stopFlag.isSet() {
             lastClippedAction: lastClipped, secondToLastClippedAction: secondToLastClipped,
             elapsedSeconds: now - (episodeStart ?? now),
             commandedXVelocity: stopRampElapsed.map { stopRamp.commandedXVelocity(elapsed: $0) }
-                ?? Go2WalkPolicyGaitCommand.cruiseXVelocity)
+                ?? commandedSpeed)
         history.append(step)
 
         let rawActions = network.act(observationHistory: history.flattened)

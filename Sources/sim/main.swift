@@ -66,6 +66,18 @@ func declarations() -> [ScenarioDeclaration] {
         // doc on that parameter): 300 steps is 6s at the 50Hz control
         // rate, comfortably past the policy's ramp-up and long enough to
         // measure a settled walking speed.
+        // Sweeps the commanded forward velocity -- the same knob
+        // go2-walk-policy-real's --speed turns -- so that flag maps to a
+        // measured actual speed rather than a guess. Axis-free of
+        // walkSteps on purpose: no stop maneuver, so forwardDistance over
+        // episodeDuration is the cruising speed itself.
+        ScenarioDeclaration(
+            name: "speed-sweep",
+            executor: Go2WalkScenario(modelXMLPath: path, maxStepsWithoutWalkBudget: 300),
+            axes: ["speed": .values([0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5])],
+            seeds: 1...1,
+            jitter: .none,
+            metrics: [.forwardDistance, .fell, .episodeDuration, .finalBaseHeight]),
         ScenarioDeclaration(
             name: "walk-only",
             executor: Go2WalkScenario(modelXMLPath: path, maxStepsWithoutWalkBudget: 300),
