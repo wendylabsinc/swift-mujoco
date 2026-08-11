@@ -1,0 +1,95 @@
+# Dockerfile.mlx-cuda-probe
+#
+# NOT a deployment image. This is the linux/arm64 CUDA *toolchain* used to
+# answer one question: does mlx-swift's SwiftPM CUDA backend
+# (`#if os(Linux)` + `SPM_CUDA != "0"` in its Package.swift) compile for
+# arm64? See docs/mlx-cuda-spark-spike.md.
+#
+# It is a near-verbatim copy of the reference image from the mlx-swift PR that
+# added SwiftPM CUDA support (ml-explore/mlx-swift#413):
+#   https://github.com/gmondada/cuda-toolkit-docker/blob/main/Dockerfile.ubuntu24
+# That reference is *already* linux/arm64, which is itself a finding: the
+# SwiftPM CUDA path was developed on aarch64/sbsa, not only x86_64.
+#
+# Three things here are load-bearing and must not be "modernized" casually:
+#
+#  - CUDA 13.2, not 13.0. mlx-swift#413 states CUDA 13.2+ is required because
+#    CUDA 12's clang support is too limited for the CGen path. The Spark
+#    reports cudaVersion 13.0.3, but that is the *driver*'s CUDA version;
+#    CUDA 13.x minor-version compatibility lets a 13.2-toolkit binary run on a
+#    13.0 driver.
+#  - The `sbsa` repo path, not `arm64`. NVIDIA publishes aarch64 server
+#    (Grace/GB10) packages under .../ubuntu2404/sbsa/; the `arm64` path is
+#    Jetson/L4T and carries different packages.
+#  - Swift 6.3.1 release from swift.org, not the `swift:6.3-noble` image.
+#    mlx-swift's manifest is `swift-tools-version: 6.3;(experimentalCGen)` and
+#    its CudaBuild plugin shells out to a tool named `encuda`, which is part of
+#    the toolchain's experimental CGen support rather than a package
+#    dependency. The toolchain must therefore be a real 6.3.x that has it.
+#
+# Build:
+#   docker build --platform linux/arm64 -f Dockerfile.mlx-cuda-probe -t mlx-cuda-probe:arm64 .
+# Use (source is bind-mounted, so edits are immediate):
+#   docker run --rm -it --platform linux/arm64 \
+#     -v /path/to/mlx-swift:/workspace/mlx-swift mlx-cuda-probe:arm64 \
+#     bash -lc 'cd /workspace/mlx-swift && SPM_CUDA=1 swift build --jobs 2'
+FROM --platform=linux/arm64 ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Base build tools
+RUN apt-get update && apt-get install -y \
+    wget \
+    curl \
+    gnupg2 \
+    ca-certificates \
+    build-essential \
+    git \
+    cmake \
+    python3 \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+# CUDA 13.2 — NVIDIA CUDA network repo for Ubuntu 24.04 sbsa (ARM64 server).
+RUN wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/sbsa/cuda-keyring_1.1-1_all.deb \
+    && dpkg -i cuda-keyring_1.1-1_all.deb \
+    && rm cuda-keyring_1.1-1_all.deb \
+    && apt-get update \
+    && apt-get install -y \
+        cuda-toolkit-13-2 \
+        cuda-driver-dev-13-2 \
+        libcudnn9-cuda-13 \
+        libcudnn9-dev-cuda-13 \
+    && rm -rf /var/lib/apt/lists/*
+
+# mlx-swift's linkerSettings ask for -lblas -llapack -lopenblas -lgfortran.
+RUN apt-get update && apt-get install -y \
+    libblas-dev liblapack-dev liblapacke-dev \
+    libncurses6 libncursesw6 \
+    libicu-dev \
+    libxml2-dev \
+    libz3-dev \
+    libedit-dev \
+    gfortran \
+    libopenblas-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Swift 6.3.1 for Ubuntu 24.04 aarch64
+RUN wget -q https://download.swift.org/swift-6.3.1-release/ubuntu2404-aarch64/swift-6.3.1-RELEASE/swift-6.3.1-RELEASE-ubuntu24.04-aarch64.tar.gz \
+    && mkdir -p /opt/swift \
+    && tar -xzf swift-6.3.1-RELEASE-ubuntu24.04-aarch64.tar.gz -C /opt/swift --strip-components=1 \
+    && rm swift-6.3.1-RELEASE-ubuntu24.04-aarch64.tar.gz
+
+# cuDNN frontend (header-only)
+RUN git clone --depth 1 https://github.com/NVIDIA/cudnn-frontend.git /opt/cudnn-frontend
+
+# CUTLASS (header-only)
+RUN git clone --depth 1 https://github.com/NVIDIA/cutlass.git /opt/cutlass
+
+ENV PATH="/usr/local/cuda/bin:/opt/swift/usr/bin:${PATH}"
+ENV LD_LIBRARY_PATH="/usr/local/cuda/lib64:/usr/local/lib:${LD_LIBRARY_PATH}"
+ENV CUDNN_FRONTEND_PATH="/opt/cudnn-frontend"
+ENV CUTLASS_PATH="/opt/cutlass"
+ENV CPLUS_INCLUDE_PATH="/opt/cutlass/include:/opt/cutlass/tools/util/include:/opt/cudnn-frontend/include:${CPLUS_INCLUDE_PATH}"
+
+WORKDIR /workspace

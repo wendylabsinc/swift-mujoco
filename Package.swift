@@ -188,18 +188,35 @@ var dependencies: [Package.Dependency] = [
 // A manifest's `#if os(...)` describes the machine *running SwiftPM*, not the
 // build target. On a Mac cross-compiling for Linux ARM64 — exactly what
 // `wendy run` does when it builds a Swift app for a device — `#if os(macOS)` is
-// true, so MujocoRLDemo and mlx-swift (Metal-only) were pulled into a Linux
-// build graph and broke it. Linux CI never caught this because Linux CI builds
-// *on* Linux, where the branch is correctly skipped.
+// true, so MujocoRLDemo and mlx-swift were pulled into a Linux build graph and
+// broke it. Linux CI never caught this because Linux CI builds *on* Linux,
+// where the branch is correctly skipped.
+//
+// (This comment used to justify the gate by calling mlx-swift "Metal-only".
+// That is no longer true — mlx-swift has had a Linux CUDA backend since
+// ml-explore/mlx-swift#413, see docs/mlx-cuda-spark-spike.md. The gate is
+// still right and still load-bearing, but the reason is the host-vs-target
+// confusion above, not the absence of a non-Metal backend.)
 //
 // Build it with:  MUJOCO_RL_DEMO=1 swift build
 let buildRLDemo = ProcessInfo.processInfo.environment["MUJOCO_RL_DEMO"] == "1"
 
 if buildRLDemo {
-// Pinned exactly rather than `from:` because this dependency is conditional:
-// Package.resolved only carries pins for the *default* configuration, so a
-// range here would leave the opt-in build unpinned and non-reproducible.
-dependencies.append(.package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.31.6"))
+// A local *path* dependency, overridable with MLX_SWIFT_PATH, rather than the
+// previous `exact: "0.31.6"` remote pin. The checkout it points at carries a
+// CompiledFunction compile-cache fix that is in no release, and it is where
+// the CUDA-backend porting work happens — iterating on that needs a checkout
+// we can edit, not a tag.
+//
+// The old `exact:` was there because Package.resolved only carries pins for
+// the *default* configuration, so a `from:` range would leave this opt-in
+// build unpinned. A path dependency has the same property for the opposite
+// reason — it is never pinned at all — so nothing is lost: reproducibility of
+// this target now comes from the checkout's own git revision, which is
+// recorded in the spike doc.
+let mlxSwiftPath =
+    ProcessInfo.processInfo.environment["MLX_SWIFT_PATH"] ?? "../mlx-swift"
+dependencies.append(.package(path: mlxSwiftPath))
 
 targets.append(
     .target(

@@ -1,0 +1,152 @@
+# Deploy/mlx-cuda-spark/build.stagefile.yaml
+#
+# Builds and deploys `mlx-cuda-smoke` (an MLX matmul on the GPU) to the DGX
+# Spark. Run it with an explicit prefix, from the repository root:
+#
+#   wendy run --yes --detach --device spark-edeb.local --prefix Deploy/mlx-cuda-spark
+#
+# The `--prefix` is not cosmetic. The wendy CLI detects a Stagefile only at the
+# literal filename `build.stagefile.yaml`, one per project directory, and a
+# detected Stagefile outranks a Dockerfile in the same directory. Putting this
+# file at the repository root would therefore take go2-network-bridge off its
+# build path and change what a bare `wendy run` in this repo builds. Giving the
+# spike its own project directory leaves every existing build path untouched.
+# See ../../Stagefile and ../../Stagefile.go2-walk-policy-real, which are parked
+# under non-magic names for the same reason.
+#
+# Why this does NOT use a `cuda:` stage, even though wendy has one. That feature
+# resolves a per-GPU-architecture profile (a Jetson pip wheel index plus a set of
+# `nvidia-*-cu12` runtime wheels) from the device's reported gpu_arch. Two things
+# rule it out here:
+#
+#   - The Spark reports gpu_arch sm_121 (GB10, Grace Blackwell), and wendy's
+#     profile table only has sm_87 (Jetson Orin). `--gpu-arch sm_121` fails with
+#     "no CUDA profile for GPU architecture \"sm_121\" (known: sm_87)". The
+#     error message's own advice is to install explicitly instead, which is what
+#     this file does.
+#   - It is a *Python wheel* mechanism. Nothing in it helps a Swift build, which
+#     needs CUDA *headers* and an nvcc at build time, not runtime .so wheels.
+#
+# So the CUDA toolchain comes from the base image instead, and the whole file is
+# plain typed Stagefile with no `cuda:` key anywhere.
+#
+# Versions here are pinned to what was actually verified, not to "latest":
+#
+#   - CUDA 13.2, not the 13.0.3 the Spark reports. 13.0.3 is the *driver*'s CUDA
+#     version; ml-explore/mlx-swift#413 requires a 13.2+ *toolkit* because
+#     CUDA 12's clang support is too limited for the CGen path it uses. CUDA
+#     13.x minor-version compatibility lets a 13.2-built binary run on a 13.0
+#     driver.
+#   - Swift 6.3.1 from swift.org rather than the `swift:6.3-noble` image,
+#     because the toolchain has to sit on top of the CUDA base image rather
+#     than the other way around. mlx-swift's manifest is
+#     `swift-tools-version: 6.3;(experimentalCGen)`, so 6.3.x is a floor.
+#   - CUTLASS and cudnn-frontend at exact commits. mlx's CUDA backend includes
+#     <cutlass/...> headers directly (mlx/backend/cuda/cutlass_utils.cuh and the
+#     whole gemms/ and quantized/ trees), and they ship in neither the CUDA
+#     toolkit nor the base image. These two commits are the ones the local probe
+#     image (../../Dockerfile.mlx-cuda-probe) was verified against.
+version: 1
+stages:
+  - name: builder
+    from: nvidia/cuda:13.2.1-cudnn-devel-ubuntu24.04
+    workdir: /app
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      # The `SPM_CUDA != "0"` arm of mlx-swift's Package.swift. Setting it here
+      # rather than passing --env at run time is deliberate: it has to be in
+      # scope for `swift build`, and a Stagefile's stage `env:` is emitted as
+      # ENV before the build RUN. This is a non-final stage, so it does not leak
+      # into the deployed image.
+      SPM_CUDA: "1"
+      PATH: "/opt/swift/swift-6.3.1-RELEASE-ubuntu24.04-aarch64/usr/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      CPLUS_INCLUDE_PATH: "/opt/cutlass/cutlass-dcf215af68a2d08d305076c152a06f201728cd53/include:/opt/cutlass/cutlass-dcf215af68a2d08d305076c152a06f201728cd53/tools/util/include:/opt/cudnn-frontend/cudnn-frontend-a4b25874dd45ebb13350c3a5c987ec829d701d9a/include"
+    install:
+      apt:
+        packages:
+          - build-essential
+          - ca-certificates
+          - curl
+          - gfortran
+          - git
+          - libblas-dev
+          - libcurl4-openssl-dev
+          - libedit-dev
+          - libicu-dev
+          - liblapack-dev
+          - liblapacke-dev
+          - libncurses6
+          - libncursesw6
+          - libopenblas-dev
+          - libsqlite3-0
+          - libxml2-dev
+          - libz3-dev
+          - pkg-config
+          - python3
+          - tzdata
+          - zlib1g-dev
+    download:
+      - url: https://download.swift.org/swift-6.3.1-release/ubuntu2404-aarch64/swift-6.3.1-RELEASE/swift-6.3.1-RELEASE-ubuntu24.04-aarch64.tar.gz
+        sha256: fd34dc151e360c3f474dde9ace9b79f7ebfd33882e5b7f5503892519603d7d34
+        dest: /opt/swift
+        extract: tar.gz
+      - url: https://github.com/NVIDIA/cutlass/archive/dcf215af68a2d08d305076c152a06f201728cd53.tar.gz
+        dest: /opt/cutlass
+        extract: tar.gz
+      - url: https://github.com/NVIDIA/cudnn-frontend/archive/a4b25874dd45ebb13350c3a5c987ec829d701d9a.tar.gz
+        dest: /opt/cudnn-frontend
+        extract: tar.gz
+    # Two entries rather than one with `paths: [Package.swift, Sources]`.
+    # Docker's COPY of a directory copies its *contents*, not the directory, so
+    # a single entry landing on /app/ would splat Sources/mlx-cuda-smoke into
+    # /app and SwiftPM would not find the target. The same split is why
+    # ../../Stagefile.go2-walk-policy-real names its trees one per entry.
+    copy:
+      - from: local
+        paths: [Package.swift]
+        dest: /app/
+      - from: local
+        paths: [Sources]
+        dest: /app/Sources
+    build:
+      lang: swift
+      product: mlx-cuda-smoke
+
+  - name: smoke
+    # The runtime image, not the devel one: it carries libcudart, libcublas,
+    # libcublasLt, libnvrtc and libcudnn, which is everything mlx-swift's
+    # linkerSettings ask for except libcuda — and libcuda deliberately comes
+    # from the host driver, injected by the NVIDIA container runtime, which is
+    # what the `gpu` entitlement in wendy.json arranges. (The build links
+    # against the stub in /usr/local/cuda/lib64/stubs precisely so the real one
+    # can be supplied at run time.)
+    from: nvidia/cuda:13.2.1-cudnn-runtime-ubuntu24.04
+    workdir: /app
+    env:
+      LD_LIBRARY_PATH: "/usr/lib/swift/linux:/usr/local/cuda/lib64"
+    install:
+      apt:
+        packages:
+          - libcurl4t64
+          - libgfortran5
+          - libicu74
+          - liblapack3
+          - libopenblas0
+          - libstdc++6
+          - libxml2
+    copy:
+      - from: builder
+        paths: [/app/.build/release/mlx-cuda-smoke]
+        dest: /app/mlx-cuda-smoke
+      # The Swift runtime. There is no way to ask a Stagefile `build:` for
+      # `-Xswiftc -static-stdlib` (it accepts only lang/profile/product/script),
+      # so the dynamic runtime has to be carried over explicitly.
+      - from: builder
+        paths: [/opt/swift/swift-6.3.1-RELEASE-ubuntu24.04-aarch64/usr/lib/swift/linux]
+        dest: /usr/lib/swift/linux
+    # CUDA needs the device nodes the NVIDIA container runtime injects; the
+    # Stagefile compiler's default is a distroless-style USER 65532, which
+    # cannot open them.
+    user: root
+    entrypoint:
+      exec: [/app/mlx-cuda-smoke]

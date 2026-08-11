@@ -1,0 +1,8 @@
+{
+  "appId": "sh.wendy.mlx-cuda-smoke",
+  "platform": "linux",
+  "version": "0.1.0",
+  "entitlements": [
+    { "type": "gpu" }
+  ]
+}

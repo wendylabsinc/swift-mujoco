@@ -9,3 +9,16 @@
 go2-policy-checkpoint.json
 # go2-demo's fetched Menagerie Go2 model (see README's Sim-to-real demo section).
 .cache/
+# The wendy CLI compiles a Stagefile down to a Dockerfile and writes it next to
+# the Stagefile on every build. It is pure build output — the checked-in
+# `build.stagefile.yaml` is the source, and `build.stagefile.lock.yaml` (which
+# IS committed) is what pins base-image digests and download checksums.
+Dockerfile.generated
+Dockerfile.generated.dockerignore
+# Deploy/mlx-cuda-spark resolves mlx-swift from a *remote* URL by default and
+# from MLX_SWIFT_PATH when that is set (see its Package.swift). A path
+# dependency is never pinned, so the two configurations produce different
+# Package.resolved files — including a different originHash — and whichever one
+# were committed would be rewritten by the other. Pinning that actually holds is
+# the `exact:` version in its manifest, not this file.
+Deploy/mlx-cuda-spark/Package.resolved

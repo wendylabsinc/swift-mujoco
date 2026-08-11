@@ -1,0 +1,8 @@
+version: 1
+sourceHash: sha256:7e72d9e46cfe374582b89d872d4463d848c62604d65fa970eb8ab7fb2657db95
+images:
+    nvidia/cuda:13.2.1-cudnn-devel-ubuntu24.04: sha256:6435dc5a825b0095648d87a3c91240fd7788a85fafaf215739544d389ab74366
+    nvidia/cuda:13.2.1-cudnn-runtime-ubuntu24.04: sha256:1c0c68dbf3258d32b446a02cb4be05c8478b65d320d7856ad33c4bbdf898ca86
+downloads:
+    https://github.com/NVIDIA/cudnn-frontend/archive/a4b25874dd45ebb13350c3a5c987ec829d701d9a.tar.gz: sha256:fe5cb5cf22f97384ce664541e9fb8a3a270f6b7faf8d0309875304e12a36aa11
+    https://github.com/NVIDIA/cutlass/archive/dcf215af68a2d08d305076c152a06f201728cd53.tar.gz: sha256:f77df767bdaccadee95989697913d414e7489e02c3d42aea609f68adc0627907
