@@ -124,7 +124,12 @@ var targets: [Target] = [
         dependencies: ["RobotKit", "RobotKitGo2", "RobotKitROS2"],
         path: "Sources/go2-network-bridge"),
     .target(name: "Go2WalkPolicy", dependencies: ["RobotKit", "RobotKitGo2"]),
-    .testTarget(name: "Go2WalkPolicyTests", dependencies: ["Go2WalkPolicy"]),
+    // RobotKit/RobotKitGo2 are direct test dependencies so the control-loop
+    // tests can build `RobotObservation`s and assert against the sequence
+    // constants (`Go2StandUpSequence.kp`, `JointLimitClamp.limits`) the loop
+    // is required to reproduce, rather than against copies of them.
+    .testTarget(
+        name: "Go2WalkPolicyTests", dependencies: ["Go2WalkPolicy", "RobotKit", "RobotKitGo2"]),
     .target(
         name: "Go2WalkPolicySim",
         dependencies: ["Go2WalkPolicy", "RobotKit", "RobotKitGo2", "RobotKitSim", "MuJoCo", "SimHarness"]),

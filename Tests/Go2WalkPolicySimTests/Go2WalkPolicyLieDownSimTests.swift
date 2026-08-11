@@ -25,11 +25,11 @@ private func resolvedModelPath() throws -> String? {
 /// point (reproduce with `swift run -c release sim run --scenario
 /// walk-budget-sweep`) -- and the budget after it is generous enough to
 /// cover the full 3.5s lie-down.
-@Test func walkBudgetEndsWithTheRobotFoldedOnTheGroundAndNotFallen() throws {
+@Test func walkBudgetEndsWithTheRobotFoldedOnTheGroundAndNotFallen() async throws {
     guard let modelXMLPath = try resolvedModelPath() else { return }
     let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
 
-    let result = runner.runEpisode(maxSteps: 350, walkSteps: 110)
+    let result = await runner.runEpisode(maxSteps: 350, walkSteps: 110)
 
     #expect(!result.fell, "robot fell (after \(result.stepsRun) steps)")
     // Deliberately loose. The stop maneuver's own displacement is not
@@ -52,11 +52,11 @@ private func resolvedModelPath() throws -> String? {
 
 /// Without a walk budget the runner must behave exactly as before -- the
 /// existing forward-walking proof depends on it.
-@Test func omittingTheWalkBudgetLeavesTheEpisodeWalkingThroughout() throws {
+@Test func omittingTheWalkBudgetLeavesTheEpisodeWalkingThroughout() async throws {
     guard let modelXMLPath = try resolvedModelPath() else { return }
     let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
 
-    let result = runner.runEpisode(maxSteps: 110)
+    let result = await runner.runEpisode(maxSteps: 110)
 
     #expect(!result.fell)
     // Still walking at the end, so still up around standing height.

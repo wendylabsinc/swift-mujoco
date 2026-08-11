@@ -95,9 +95,10 @@ robot consistently ending folded at what was then a 0.077–0.112m base
 height band.
 
 **The 35% figure is historical and not reproducible by any shipped
-scenario.** It predates `Go2WalkPolicyStopRamp`: `Go2WalkPolicySimRunner`
-now constructs a stop ramp unconditionally
-(`Sources/Go2WalkPolicySim/Go2WalkPolicySimRunner.swift`), so every walk
+scenario.** It predates `Go2WalkPolicyStopRamp`: the shared control
+loop now constructs a stop ramp unconditionally
+(`Sources/Go2WalkPolicy/Go2WalkPolicyControlLoop.swift` — the same code
+this executable and the sim runner both drive), so every walk
 budget decelerates before folding and there is no code path, scenario, or
 flag left that reproduces a straight-into-lie-down measurement. That is by
 design — the whole point of the stop ramp is that this failure mode no

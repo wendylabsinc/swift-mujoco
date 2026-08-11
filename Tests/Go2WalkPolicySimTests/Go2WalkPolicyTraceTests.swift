@@ -18,12 +18,12 @@ private func resolvedModelPath() throws -> String? {
     return try Go2SimModel.writeWrapper(besideScene: scene)
 }
 
-@Test func episodeTraceRecordsMaxStepsPlusOneStateBoundaries() throws {
+@Test func episodeTraceRecordsMaxStepsPlusOneStateBoundaries() async throws {
     guard let modelXMLPath = try resolvedModelPath() else { return }
     let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
 
     let maxSteps = 50
-    let result = runner.runEpisode(maxSteps: maxSteps)
+    let result = await runner.runEpisode(maxSteps: maxSteps)
 
     // N executed control steps produce N+1 recorded state boundaries --
     // state_0 straight out of reset, through state_N after the last
@@ -43,11 +43,11 @@ private func resolvedModelPath() throws -> String? {
 /// force or left/right load asymmetry needs the raw per-leg signal
 /// instead. This is the test that would catch `footForces` silently going
 /// unrecorded (all zero) or collapsing to a single repeated value.
-@Test func walkingEpisodeRecordsNonTrivialFootForces() throws {
+@Test func walkingEpisodeRecordsNonTrivialFootForces() async throws {
     guard let modelXMLPath = try resolvedModelPath() else { return }
     let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
 
-    let result = runner.runEpisode(maxSteps: 60)
+    let result = await runner.runEpisode(maxSteps: 60)
 
     let allForces = result.trace.ticks.flatMap { $0.footForces }
     #expect(allForces.contains { $0 > 0 }, "expected at least one nonzero foot-force reading")
@@ -59,11 +59,11 @@ private func resolvedModelPath() throws -> String? {
 /// exercises the `commandedKp == 0 && commandedKd == 0` "no command was
 /// ever applied" sentinel documented on `Trace.Tick`. Every other test in
 /// this file runs at least one control step first.
-@Test func zeroStepEpisodeRecordsTheNoCommandSentinel() throws {
+@Test func zeroStepEpisodeRecordsTheNoCommandSentinel() async throws {
     guard let modelXMLPath = try resolvedModelPath() else { return }
     let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
 
-    let result = runner.runEpisode(maxSteps: 0)
+    let result = await runner.runEpisode(maxSteps: 0)
 
     #expect(result.trace.ticks.count == 1)
     #expect(result.trace.ticks[0].commandedKp == 0)
@@ -75,11 +75,11 @@ private func resolvedModelPath() throws -> String? {
 /// disagreement, via the normal end-of-loop return -- this episode never
 /// reaches the lie-down-complete early return, see
 /// `traceAgreesWithScalarsWhenTheLieDownCompletesEarly` for that path).
-@Test func traceAgreesWithScalarsAcrossAWalkToLieDownHandover() throws {
+@Test func traceAgreesWithScalarsAcrossAWalkToLieDownHandover() async throws {
     guard let modelXMLPath = try resolvedModelPath() else { return }
     let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
 
-    let result = runner.runEpisode(maxSteps: 350, walkSteps: 110)
+    let result = await runner.runEpisode(maxSteps: 350, walkSteps: 110)
 
     let tracedDisplacement =
         (result.trace.endBasePosition?.x ?? 0) - (result.trace.startBasePosition?.x ?? 0)
@@ -94,11 +94,11 @@ private func resolvedModelPath() throws -> String? {
 /// finish and exercises the OTHER early return, whose terminal tick is
 /// built from different values (`state`/`gravity` already in hand at the
 /// top of the loop, not a fresh `lowState()` read).
-@Test func traceAgreesWithScalarsWhenTheLieDownCompletesEarly() throws {
+@Test func traceAgreesWithScalarsWhenTheLieDownCompletesEarly() async throws {
     guard let modelXMLPath = try resolvedModelPath() else { return }
     let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
 
-    let result = runner.runEpisode(maxSteps: 400, walkSteps: 110)
+    let result = await runner.runEpisode(maxSteps: 400, walkSteps: 110)
 
     #expect(result.stepsRun < 400, "expected the lie-down-complete return to fire before the cap")
     #expect(!result.fell)

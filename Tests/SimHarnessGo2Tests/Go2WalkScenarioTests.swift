@@ -18,12 +18,12 @@ private func modelPath() throws -> String? {
     return try Go2SimModel.writeWrapper(besideScene: scene)
 }
 
-@Test func scenarioRunsAnEpisodeAndReturnsAPopulatedTrace() throws {
+@Test func scenarioRunsAnEpisodeAndReturnsAPopulatedTrace() async throws {
     guard let path = try modelPath() else { return }
     let scenario = Go2WalkScenario(modelXMLPath: path)
     let conditions = Conditions.derive(seed: 1, axes: ["walkSteps": 30], bounds: .none)
 
-    let trace = try scenario.run(conditions: conditions)
+    let trace = try await scenario.run(conditions: conditions)
 
     #expect(!trace.ticks.isEmpty)
     #expect(trace.conditions.seed == 1)
@@ -31,14 +31,14 @@ private func modelPath() throws -> String? {
 
 /// Jitter has to actually reach the simulator. If it is dropped, every
 /// seed produces an identical episode and the fall rate is meaningless.
-@Test func differentSeedsProduceDifferentTrajectories() throws {
+@Test func differentSeedsProduceDifferentTrajectories() async throws {
     guard let path = try modelPath() else { return }
     let scenario = Go2WalkScenario(modelXMLPath: path)
     let axes = ["walkSteps": 40.0]
 
-    let first = try scenario.run(
+    let first = try await scenario.run(
         conditions: Conditions.derive(seed: 1, axes: axes, bounds: .default))
-    let second = try scenario.run(
+    let second = try await scenario.run(
         conditions: Conditions.derive(seed: 2, axes: axes, bounds: .default))
 
     let firstX = first.endBasePosition?.x ?? 0
@@ -46,13 +46,15 @@ private func modelPath() throws -> String? {
     #expect(firstX != secondX)
 }
 
-@Test func noJitterReproducesTheSameTrajectory() throws {
+@Test func noJitterReproducesTheSameTrajectory() async throws {
     guard let path = try modelPath() else { return }
     let scenario = Go2WalkScenario(modelXMLPath: path)
     let axes = ["walkSteps": 40.0]
 
-    let first = try scenario.run(conditions: Conditions.derive(seed: 1, axes: axes, bounds: .none))
-    let second = try scenario.run(conditions: Conditions.derive(seed: 2, axes: axes, bounds: .none))
+    let first = try await scenario.run(
+        conditions: Conditions.derive(seed: 1, axes: axes, bounds: .none))
+    let second = try await scenario.run(
+        conditions: Conditions.derive(seed: 2, axes: axes, bounds: .none))
 
     #expect(first.endBasePosition?.x == second.endBasePosition?.x)
 }
@@ -63,7 +65,7 @@ private func modelPath() throws -> String? {
 /// at tick 0 -- captured at reset, before any physics step -- against the
 /// exact quaternion a pure yaw rotation produces, not merely "differs from
 /// identity".
-@Test func yawJitterRotatesTheRecordedBaseOrientationAtTickZero() throws {
+@Test func yawJitterRotatesTheRecordedBaseOrientationAtTickZero() async throws {
     guard let path = try modelPath() else { return }
     // maxStepsWithoutWalkBudget: 1 keeps the episode to its minimum
     // length -- only tick 0 is being checked here.
@@ -72,7 +74,7 @@ private func modelPath() throws -> String? {
         seed: 1, axes: [:], jointPoseJitter: 0, baseHeightJitter: 0,
         yawJitter: .pi / 2, jointPoseOffsets: [Double](repeating: 0, count: 12))
 
-    let trace = try scenario.run(conditions: conditions)
+    let trace = try await scenario.run(conditions: conditions)
 
     let orientation = trace.ticks[0].orientation
     // A pure yaw of pi/2 about +z, in (w, x, y, z) order: w = cos(pi/4),

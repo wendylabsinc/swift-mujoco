@@ -5,7 +5,7 @@ import Testing
 
 @testable import Go2WalkPolicySim
 
-@Test func portedPolicyWalksForwardAtLeastOneMeterWithoutFalling() throws {
+@Test func portedPolicyWalksForwardAtLeastOneMeterWithoutFalling() async throws {
     // Mirrors go2-policy-demo's own model-path resolution
     // (Sources/go2-policy-demo/main.swift:54-71) exactly.
     let searchDirs = [
@@ -26,7 +26,7 @@ import Testing
     // 50 Hz control rate, 10 seconds -- generous for 1.5 m/s forward
     // command to cover 1m (needs well under 1 second at full speed; this
     // budget absorbs the policy's own ramp-up and imperfect tracking).
-    let result = runner.runEpisode(maxSteps: 500)
+    let result = await runner.runEpisode(maxSteps: 500)
 
     #expect(!result.fell, "robot fell before completing the episode (after \(result.stepsRun) steps)")
     #expect(

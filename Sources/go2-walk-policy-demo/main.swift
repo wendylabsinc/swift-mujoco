@@ -27,7 +27,7 @@ let modelXMLPath = try Go2SimModel.writeWrapper(besideScene: scene)
 print("[go2-walk-policy-demo] model: \(modelXMLPath)")
 
 let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
-let result = runner.runEpisode(maxSteps: 500)
+let result = await runner.runEpisode(maxSteps: 500)
 
 print("[go2-walk-policy-demo] ran \(result.stepsRun) steps")
 print("[go2-walk-policy-demo] forward displacement: \(result.forwardDisplacementMeters)m")
