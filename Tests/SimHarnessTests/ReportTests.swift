@@ -148,3 +148,46 @@ private func outcome(seed: UInt64, distance: Double, fell: Bool) -> EpisodeOutco
     #expect(percentileOfSorted([1.0, 2.0, 3.0], 0.5) == 2.0)
     #expect(percentileOfSorted([0.0, 5.0, 10.0, 15.0], 0.25) == 3.75)
 }
+
+private func singleEpisodeOutcome(seed: UInt64, value: Double) -> EpisodeOutcome {
+    EpisodeOutcome(
+        conditions: Conditions.derive(seed: seed, axes: [:], bounds: .none),
+        values: ["forwardDistance": .scalar(value)],
+        failure: nil)
+}
+
+// A one-episode ScenarioReport (the `--seed <n>` single-run path) puts a
+// single value straight through the percentile fields without going
+// through `percentileOfSorted`'s multi-element interpolation, so a
+// non-finite metric reaches renderText() unguarded by that function's
+// sorted-precondition. `renderText()` must render such values as text
+// rather than trapping.
+@Test func renderTextRendersNaNMetricInsteadOfCrashing() {
+    let text = ScenarioReport(
+        scenarioName: "s", outcomes: [singleEpisodeOutcome(seed: 1, value: Double.nan)]
+    ).renderText()
+    #expect(text.contains("nan"))
+}
+
+@Test func renderTextRendersPositiveInfinityMetricInsteadOfCrashing() {
+    let text = ScenarioReport(
+        scenarioName: "s", outcomes: [singleEpisodeOutcome(seed: 1, value: Double.infinity)]
+    ).renderText()
+    #expect(text.contains("inf"))
+}
+
+@Test func renderTextRendersNegativeInfinityMetricInsteadOfCrashing() {
+    let text = ScenarioReport(
+        scenarioName: "s", outcomes: [singleEpisodeOutcome(seed: 1, value: -Double.infinity)]
+    ).renderText()
+    #expect(text.contains("-inf"))
+}
+
+// Above roughly Int.max / 1000 (~9.2e15 at the 3-decimal-place formatting
+// renderText() uses), the old Int-based scaling overflowed and trapped.
+@Test func renderTextRendersMagnitudeAboveNineQuintillionWithoutOverflow() {
+    let text = ScenarioReport(
+        scenarioName: "s", outcomes: [singleEpisodeOutcome(seed: 1, value: 1.0e16)]
+    ).renderText()
+    #expect(text.contains("1e+16"))
+}

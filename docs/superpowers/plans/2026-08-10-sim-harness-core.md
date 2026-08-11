@@ -1734,10 +1734,16 @@ Replace the `go2-walk-calibration` bullet in "What's here" with:
       swift run -c release sim run --scenario walk-only
       swift run -c release sim run --scenario walk-then-stop --seeds 1 --from 108 --to 140 --by 2
 
-  Known gap: `Conditions.yawJitter` is derived but not yet applied —
-  `Go2Simulator.reset` takes base height and joint positions only, so
-  base-orientation jitter waits for the simulator surface added in
-  sub-project 3.
+  Known gap, closed during the final review wave: `Conditions.yawJitter`
+  was derived but not applied at the time this task was written —
+  `Go2Simulator.reset` took base height and joint positions only, so
+  base-orientation jitter waited for the simulator surface added in
+  sub-project 3. `Go2Simulator.reset` now also accepts `yaw:`, and
+  `Go2WalkPolicySimRunner.runEpisode` passes `conditions.yawJitter`
+  through to it, so this axis is genuinely exercised. That change moved
+  the `walk-then-stop` forward-distance range measured elsewhere in this
+  plan and in `docs/go2-walk-policy-real-checklist.md` — re-measure rather
+  than trusting either doc's older numbers by eye.
 ```
 
 - [ ] **Step 5: Verify the whole suite and the executable**
@@ -1764,6 +1770,6 @@ git commit -m "feat(sim-harness): sim executable replacing go2-walk-calibration"
 
 **Spec coverage:** `SimScenario` (Task 5), `Conditions` + pure seed derivation (Tasks 1–2), `Trace` (Tasks 3, 8), metrics as reductions with the closed `MetricValue` enum (Task 4), `ScenarioDeclaration` distinct from the protocol (Task 5), sweep as axes × seeds (Task 5), percentiles for scalars and rates for flags (Task 6), per-episode failure tolerance (Tasks 6–7), failing seeds reported for reproduction (Task 6), initial-condition jitter with no new simulator surface (Task 9), CLI without a plugin (Task 10), `go2-walk-calibration` folded in (Task 10), `SimHarness` free of MuJoCo (Task 1 target has no dependencies).
 
-**Known deviation from the spec, recorded deliberately:** the spec lists `yawJitter` in `Conditions` for sub-project 1. It is derived but not applied, because `Go2Simulator.reset` exposes no base-orientation parameter and adding one is new simulator surface that belongs with sub-project 3's `MjModel` work. Task 9 Step 4 and the README note both record this.
+**Known deviation from the spec, closed during the final review wave:** the spec lists `yawJitter` in `Conditions` for sub-project 1. At the time this plan was written it was derived but not applied, because `Go2Simulator.reset` exposed no base-orientation parameter and adding one was new simulator surface that belonged with sub-project 3's `MjModel` work. Task 9 Step 4 and a README note both recorded this at the time. Sub-project 3 has since landed a `yaw:` parameter on `Go2Simulator.reset`, `Go2WalkPolicySimRunner.runEpisode` now passes `conditions.yawJitter` through to it, and the README note that flagged the gap was removed once it closed — this plan keeps the history instead of erasing it. See `docs/go2-walk-policy-real-checklist.md` for the re-measured numbers this unblocked.
 
 **Type consistency:** `Conditions.derive(seed:axes:bounds:)` is used with that signature in Tasks 2, 3, 5, 6, 8, 9, 10. `Trace(ticks:conditions:terminatedEarly:)` matches across Tasks 3, 7, 8, 9. `Metric.reduce` returns `MetricValue` in Tasks 4, 6, 7. `ScenarioDeclaration(name:executor:axes:seeds:jitter:metrics:)` matches across Tasks 5, 7, 10. `runEpisode(maxSteps:walkSteps:conditions:)` matches between Tasks 8, 9.

@@ -56,13 +56,25 @@ private func rightPadded(_ string: String, toWidth width: Int) -> String {
 /// reason: `pow` lives in `Darwin`/`Glibc`, imported today only by way of
 /// `Foundation` re-exporting it.
 private func fixedDecimal(_ value: Double, places: Int) -> String {
+    // NaN/inf have no fixed-decimal rendering -- `Int(...)` below traps on
+    // them ("Double value cannot be converted to Int because it is either
+    // infinite or NaN"). Render as plain text instead, as this helper did
+    // before Int-based formatting replaced String(format:).
+    guard value.isFinite else { return "\(value)" }
     var scale = 1.0
     for _ in 0..<places { scale *= 10 }
-    let scaledMagnitude = Int((abs(value) * scale).rounded())
+    let scaledMagnitude = abs(value) * scale
+    // Above roughly Int.max / scale (~9.2e15 at 3 decimal places),
+    // `Int(scaledMagnitude.rounded())` would overflow and trap. Double has
+    // less than one unit of precision left at that magnitude anyway, so
+    // fall back to its own description rather than doing integer
+    // arithmetic that can't represent the value.
+    guard scaledMagnitude < Double(Int.max) else { return "\(value)" }
+    let scaledMagnitudeInt = Int(scaledMagnitude.rounded())
     let scaleInt = Int(scale)
-    let whole = scaledMagnitude / scaleInt
-    let fractionDigits = String(scaledMagnitude % scaleInt)
-    let sign = value < 0 && scaledMagnitude != 0 ? "-" : ""
+    let whole = scaledMagnitudeInt / scaleInt
+    let fractionDigits = String(scaledMagnitudeInt % scaleInt)
+    let sign = value < 0 && scaledMagnitudeInt != 0 ? "-" : ""
     guard places > 0 else { return "\(sign)\(whole)" }
     let leadingZeros = String(repeating: "0", count: max(0, places - fractionDigits.count))
     return "\(sign)\(whole).\(leadingZeros)\(fractionDigits)"

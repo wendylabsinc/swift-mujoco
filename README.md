@@ -115,13 +115,15 @@ constrains Apple platforms, and Linux is where this actually deploys.
       swift run -c release sim run --scenario walk-only
       swift run -c release sim run --scenario walk-then-stop --seed 4242
 
-  Three scenarios: `walk-then-stop` sweeps a walk-then-decelerate-and-fold
-  budget; `walk-budget-sweep` is the same walk-budget axis with a single
-  seed and no jitter, reproducing the original deterministic
-  measurements; `walk-only` is axis-free -- no budget, no stop, just
-  walking for a fixed episode length -- for a walking-speed measurement
-  the other two cannot give cleanly, since they always end by decelerating
-  and folding.
+  Three scenarios: `walk-then-stop` sweeps the same `walkSteps` axis
+  `walk-budget-sweep` does, but over a different range and with jitter
+  applied -- `walk-then-stop` covers 108...140 by 2 (2.16-2.80s budgets)
+  across 5 jittered seeds, while `walk-budget-sweep` covers 50...500 by 50
+  (1-10s budgets) with a single unjittered seed, reproducing the original
+  deterministic measurements; `walk-only` is axis-free -- no budget, no
+  stop, just walking for a fixed episode length -- for a walking-speed
+  measurement the other two cannot give cleanly, since they always end by
+  decelerating and folding.
 
 - `go2-walk-policy-real` — runs the same ported policy against a real (or
   loopback) Go2 over DDS, reusing `go2-hardware-bringup`'s soft-start ramp,
