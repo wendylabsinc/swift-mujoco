@@ -158,24 +158,22 @@ let readerTask = Task {
     }
 }
 
-/// Returns every joint in `pose` that isn't a finite value within
-/// `JointLimitClamp.limits`' range for its index, with why. Used to
-/// validate every measured pose this tool ever trusts as an origin -- the
-/// stand-up sequence's starting pose, and later the ramp's -- before it's
-/// ever used, since `JointLimitClamp.clamp` deliberately pulls
-/// out-of-range values back into range rather than flag them, which would
-/// otherwise let a garbage first reading (wrong topic, partial init, an
-/// all-zero `motorState`) be silently accepted as an origin.
+/// Returns every joint in a MEASURED pose that isn't believable, with why.
+/// Guards every pose this tool trusts as an interpolation origin -- the
+/// stand-up sequence's, and later the ramp's -- against a garbage first
+/// reading (wrong topic, partial init, an all-zero `motorState`), which
+/// `JointLimitClamp.clamp` alone would silently pull into range rather
+/// than flag.
 /// Mirrors go2-hardware-bringup's identical check.
+// Validates a pose READ BACK from the robot, not one about to be
+// commanded. Those are different questions: the real Go2 rests with its
+// calves ~0.05 rad beyond the Menagerie model's declared lower limit
+// (measured 2026-08-11 on woof.local), so checking an observation against
+// the command limits refused to start a robot sitting in an ordinary
+// folded resting pose. Commands are still clamped to the unwidened limits
+// wherever they are published -- see JointLimitClamp.
 func invalidStartPoseJoints(_ pose: [Double]) -> [(index: Int, position: Double, reason: String)] {
-    zip(pose, JointLimitClamp.limits).enumerated().compactMap { index, pair in
-        let (position, limit) = pair
-        guard position.isFinite else { return (index, position, "not finite") }
-        guard position >= limit.min && position <= limit.max else {
-            return (index, position, "outside [\(limit.min), \(limit.max)]")
-        }
-        return nil
-    }
+    JointLimitClamp.implausibleMeasuredJoints(pose)
 }
 
 // ~0.5s at 50Hz: long enough to absorb a transient publish hiccup without
@@ -348,7 +346,12 @@ guard let standUpStartState else {
 
 let standUpObservation = adapter.observation(
     from: standUpStartState, stamp: RobotTime(seconds: monotonicSeconds()))
-let standUpStartPose = standUpObservation.joints.map(\.position)
+// Clamped into the command range before use: the measured pose may
+// legitimately sit outside it (see invalidStartPoseJoints), but this
+// value becomes the stand-up sequence's interpolation ORIGIN, and every
+// position on the way to a motor must be commandable. Costs ~0.05 rad of
+// fidelity at the origin, which the first phase interpolates away.
+let standUpStartPose = JointLimitClamp.clamp(standUpObservation.joints.map(\.position))
 let invalidStandUpJoints = invalidStartPoseJoints(standUpStartPose)
 guard invalidStandUpJoints.isEmpty else {
     print(
@@ -464,7 +467,7 @@ while !stopFlag.isSet() {
     if let existing = ramp {
         activeRamp = existing
     } else {
-        let startPose = observation.joints.map(\.position)  // unitree order
+        let startPose = JointLimitClamp.clamp(observation.joints.map(\.position))  // unitree order
         let invalidJoints = invalidStartPoseJoints(startPose)
         guard invalidJoints.isEmpty else {
             print(

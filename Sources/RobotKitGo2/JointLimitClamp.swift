@@ -30,6 +30,56 @@ public enum JointLimitClamp {
         (-2.7227, -0.83776),  // 11: RL_calf
     ]
 
+    /// How far a *measured* joint position may sit outside `limits` and
+    /// still be believed.
+    ///
+    /// `limits` describes what this codebase is willing to COMMAND, read
+    /// from the Menagerie model. It does not describe what the hardware can
+    /// physically reach, and the two differ: measured on a real Go2 lying
+    /// folded on the ground (2026-08-11), all four calves rested at
+    /// -2.768...-2.775, roughly 0.05 rad beyond the model's -2.7227 lower
+    /// limit, and Unitree's own calf range reaches about -2.82. Validating
+    /// an observation against command limits refused to start a robot that
+    /// was sitting in a perfectly ordinary resting pose.
+    ///
+    /// 0.15 rad (8.6 degrees) covers that model-versus-hardware gap with
+    /// margin while still rejecting the reads this check exists for: an
+    /// all-zero `LowState` puts every calf 0.84 rad above its upper limit.
+    public static let measuredPoseTolerance: Double = 0.15
+
+    /// Judges whether a pose read back from the robot is believable.
+    ///
+    /// Deliberately separate from `clamp`: a measured pose is an
+    /// observation and may legitimately sit outside the command range,
+    /// whereas anything on its way to a motor must not. Callers using a
+    /// measured pose as an interpolation origin should run it through
+    /// `clamp` afterwards — that keeps every commanded value inside
+    /// `limits` while costing ~0.05 rad of fidelity at the origin.
+    ///
+    /// - Returns: one entry per implausible joint, empty when the pose is
+    ///   believable.
+    public static func implausibleMeasuredJoints(
+        _ positions: [Double]
+    ) -> [(index: Int, position: Double, reason: String)] {
+        precondition(
+            positions.count == limits.count,
+            "JointLimitClamp: expected \(limits.count) positions, got \(positions.count)")
+        return zip(positions, limits).enumerated().compactMap { index, pair in
+            let (position, limit) = pair
+            guard position.isFinite else { return (index, position, "not finite") }
+            let low = limit.min - measuredPoseTolerance
+            let high = limit.max + measuredPoseTolerance
+            guard position >= low, position <= high else {
+                return (
+                    index, position,
+                    "outside [\(low), \(high)] (command limits [\(limit.min), \(limit.max)] "
+                        + "widened by \(measuredPoseTolerance) rad for a measured pose)"
+                )
+            }
+            return nil
+        }
+    }
+
     public static func clamp(_ positions: [Double]) -> [Double] {
         precondition(
             positions.count == limits.count,
