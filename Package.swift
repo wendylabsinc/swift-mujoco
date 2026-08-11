@@ -127,7 +127,7 @@ var targets: [Target] = [
     .testTarget(name: "Go2WalkPolicyTests", dependencies: ["Go2WalkPolicy"]),
     .target(
         name: "Go2WalkPolicySim",
-        dependencies: ["Go2WalkPolicy", "RobotKit", "RobotKitGo2", "RobotKitSim", "MuJoCo"]),
+        dependencies: ["Go2WalkPolicy", "RobotKit", "RobotKitGo2", "RobotKitSim", "MuJoCo", "SimHarness"]),
     .testTarget(name: "Go2WalkPolicySimTests", dependencies: ["Go2WalkPolicySim"]),
     .target(name: "SimHarness"),
     .testTarget(name: "SimHarnessTests", dependencies: ["SimHarness"]),
