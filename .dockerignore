@@ -1,10 +1,22 @@
-.build/
-.swiftpm/
-.worktrees/
-.git/
-.superpowers/
-*.xcodeproj
-.venv-mujoco/
-.build-xcode
-.DS_Store
-.cache/
+# Every pattern is **/-prefixed on purpose.
+#
+# .dockerignore patterns are anchored at the context root — unlike .gitignore,
+# a bare `.build/` matches only ./.build and nothing nested. This repo keeps
+# agent worktrees under .claude/worktrees/<id>/, each with its own .build, so
+# the root-anchored patterns were excluding the one .build that mattered least
+# and shipping the rest: measured 3.7GB COPY'd into the builder, 21.7s on that
+# one step. With these patterns it is 9.2MB and 0.1s.
+#
+# Anything added here that is a build or VCS directory needs the **/ prefix to
+# actually work.
+**/.build/
+**/.build-xcode/
+**/.swiftpm/
+**/.worktrees/
+**/.claude/
+**/.git/
+**/.superpowers/
+**/.venv-mujoco/
+**/.cache/
+**/*.xcodeproj
+**/.DS_Store
