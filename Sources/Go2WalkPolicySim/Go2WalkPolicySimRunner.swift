@@ -9,6 +9,10 @@ public struct Go2WalkPolicySimResult {
     public let forwardDisplacementMeters: Double
     public let fell: Bool
     public let stepsRun: Int
+    /// Height of the robot's base at the end of the episode. Distinguishes
+    /// "still standing/walking" (~0.3m) from "folded on the ground" after a
+    /// lie-down, which is otherwise invisible in displacement alone.
+    public let finalBaseHeightMeters: Double
 }
 
 /// Runs the ported walk-these-ways-go2 policy against `Go2Simulator` --
@@ -52,7 +56,16 @@ public final class Go2WalkPolicySimRunner {
             .appendingPathComponent("Tests/Go2WalkPolicyTests/Fixtures/go2-walk-policy")
     }
 
-    public func runEpisode(maxSteps: Int) -> Go2WalkPolicySimResult {
+    /// - Parameters:
+    ///   - maxSteps: hard cap on control steps, lie-down included.
+    ///   - walkSteps: how many steps the policy drives before handing over
+    ///     to `Go2LieDownSequence`. `nil` (the default) means no budget --
+    ///     the policy walks for the whole episode, which is what the
+    ///     forward-walking proof needs. This mirrors what
+    ///     `go2-walk-policy-real` does with `--walk-distance`/
+    ///     `--walk-seconds`, so the fold can be exercised in sim before it
+    ///     ever runs on hardware.
+    public func runEpisode(maxSteps: Int, walkSteps: Int? = nil) -> Go2WalkPolicySimResult {
         // Go2Simulator.reset(jointPositions:) takes unitreeOrder (it indexes
         // qposAddressForJoint, itself built in unitreeOrder — see
         // Go2Simulator.swift:52-72); the ported policy's default pose is in
@@ -73,6 +86,14 @@ public final class Go2WalkPolicySimRunner {
         var secondToLastClipped = [Float](repeating: 0, count: 12)
         let startX = simulator.baseHorizontalPosition.x
 
+        var lieDown: Go2LieDownSequence?
+        var lieDownStartStep = 0
+        // Deceleration runs *through* the policy: it keeps producing joint
+        // targets, just under a shrinking velocity command. Only once it
+        // has settled to a stationary stand does the lie-down take over.
+        let stopRamp = Go2WalkPolicyStopRamp()
+        var stopRampStartStep: Int?
+
         for step in 0..<maxSteps {
             let state = simulator.lowState()
             let orientation = (
@@ -84,7 +105,33 @@ public final class Go2WalkPolicySimRunner {
             if Go2WalkPolicyFallDetector.isFallen(projectedGravity: gravity) {
                 let endX = simulator.baseHorizontalPosition.x
                 return Go2WalkPolicySimResult(
-                    forwardDisplacementMeters: endX - startX, fell: true, stepsRun: step)
+                    forwardDisplacementMeters: endX - startX, fell: true, stepsRun: step,
+                    finalBaseHeightMeters: simulator.baseHeight)
+            }
+
+            // Walk budget expired: the policy is out of the loop and the
+            // lie-down runs to completion, exactly as in
+            // go2-walk-policy-real's control loop.
+            if let sequence = lieDown {
+                let elapsed = Double(step - lieDownStartStep) * Self.controlPeriodSeconds
+                if elapsed >= sequence.totalDuration {
+                    let endX = simulator.baseHorizontalPosition.x
+                    return Go2WalkPolicySimResult(
+                        forwardDisplacementMeters: endX - startX, fell: false, stepsRun: step,
+                        finalBaseHeightMeters: simulator.baseHeight)
+                }
+                let (positions, kp, kd) = sequence.command(elapsed: elapsed)
+                let targets = JointLimitClamp.clamp(positions).map {
+                    JointTarget(position: $0, kp: kp, kd: kd)
+                }
+                let command = RobotCommand(
+                    stamp: RobotTime(seconds: Double(step) * Self.controlPeriodSeconds),
+                    joints: targets)
+                simulator.applyLowCmd(adapter.lowCmd(from: command))
+                for _ in 0..<Go2Simulator.controlDecimation {
+                    simulator.step()
+                }
+                continue
             }
 
             let unitreeQ = (0..<12).map { Float(state.motorState[$0].q) }
@@ -92,10 +139,15 @@ public final class Go2WalkPolicySimRunner {
             let mujocoQ = Go2WalkPolicyJointOrder.toMujocoOrder(unitreeQ)
             let mujocoDq = Go2WalkPolicyJointOrder.toMujocoOrder(unitreeDq)
 
+            let stopRampElapsed = stopRampStartStep.map {
+                Double(step - $0) * Self.controlPeriodSeconds
+            }
             let observation = Go2WalkPolicyObservationBuilder.buildStep(
                 projectedGravity: gravity, jointPositions: mujocoQ, jointVelocities: mujocoDq,
                 lastClippedAction: lastClipped, secondToLastClippedAction: secondToLastClipped,
-                elapsedSeconds: Double(step) * Self.controlPeriodSeconds)
+                elapsedSeconds: Double(step) * Self.controlPeriodSeconds,
+                commandedXVelocity: stopRampElapsed.map { stopRamp.commandedXVelocity(elapsed: $0) }
+                    ?? Go2WalkPolicyGaitCommand.cruiseXVelocity)
             history.append(observation)
 
             let rawActions = network.act(observationHistory: history.flattened)
@@ -119,9 +171,27 @@ public final class Go2WalkPolicySimRunner {
 
             secondToLastClipped = lastClipped
             lastClipped = clipped
+
+            // Checked after this step's command is applied, so whichever
+            // phase starts next begins from exactly the pose and gains just
+            // commanded.
+            if let elapsed = stopRampElapsed {
+                // Decelerating already -- fold only once stationary.
+                if stopRamp.isComplete(elapsed: elapsed) {
+                    lieDown = Go2LieDownSequence(
+                        startPose: clampedTargets,
+                        startKp: Go2WalkPolicyAction.pdGainKp,
+                        startKd: Go2WalkPolicyAction.pdGainKd)
+                    lieDownStartStep = step + 1
+                }
+            } else if let budget = walkSteps, step + 1 >= budget {
+                stopRampStartStep = step + 1
+            }
         }
 
         let endX = simulator.baseHorizontalPosition.x
-        return Go2WalkPolicySimResult(forwardDisplacementMeters: endX - startX, fell: false, stepsRun: maxSteps)
+        return Go2WalkPolicySimResult(
+            forwardDisplacementMeters: endX - startX, fell: false, stepsRun: maxSteps,
+            finalBaseHeightMeters: simulator.baseHeight)
     }
 }

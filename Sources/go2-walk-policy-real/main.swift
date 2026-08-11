@@ -29,6 +29,24 @@ var commandTopic = "lowcmd"
 // not baked into the image -- do not set this as a standing default in any
 // Dockerfile/Stagefile/deployment manifest.
 var confirmedRealMotion = ProcessInfo.processInfo.environment["CONFIRM_REAL_MOTION"] == "1"
+
+/// Forward speed the policy *actually* reaches in sim, measured -- not the
+/// 1.5 m/s at index 0 of `Go2WalkPolicyGaitCommand.raw`, which is an input
+/// the policy was trained with, not a setpoint it achieves. Measured
+/// against `Go2WalkPolicySimRunner` on 2026-08-10: displacement is linear
+/// in time once the gait settles (~2s in), at 0.678-0.687 m/s across
+/// 2-10s episodes; 110 steps (2.20s) travels 1.497m. Shorter runs
+/// undershoot this slightly because spin-up occupies a larger fraction of
+/// them.
+///
+/// **This is a sim number.** The real robot's effective speed is not known
+/// and is exactly what a lidar-odometry measurement would establish, so
+/// `--walk-distance` on hardware is an open-loop estimate, not a measured
+/// distance -- the robot has no odometry to close that loop with.
+let measuredSimSpeedMetersPerSecond = 0.681
+var walkDistanceMeters: Double? = 1.5
+var walkSecondsOverride: Double?
+
 var index = 0
 while index < arguments.count {
     switch arguments[index] {
@@ -36,6 +54,12 @@ while index < arguments.count {
     case "--topic-state": index += 1; if index < arguments.count { stateTopic = arguments[index] }
     case "--topic-command": index += 1; if index < arguments.count { commandTopic = arguments[index] }
     case "--confirm-real-motion": confirmedRealMotion = true
+    case "--walk-distance":
+        index += 1
+        if index < arguments.count { walkDistanceMeters = Double(arguments[index]) }
+    case "--walk-seconds":
+        index += 1
+        if index < arguments.count { walkSecondsOverride = Double(arguments[index]) }
     default:
         print("[go2-walk-policy-real] unknown argument: \(arguments[index])")
         exit(2)
@@ -50,6 +74,29 @@ guard confirmedRealMotion else {
             + "environment) only when a human is present, the robot has clear space in front of "
             + "it, and you are ready to intervene.")
     exit(2)
+}
+
+// How long the policy is allowed to walk, measured from the moment it
+// actually takes over (after the stand-up and the soft-start ramp), so
+// start-up time never eats the budget. When it expires the robot lies
+// down under `Go2LieDownSequence` rather than freezing mid-stride.
+//
+// `--walk-seconds` wins over `--walk-distance` when both are given: it is
+// the directly-specified quantity, while distance is derived.
+let walkDuration: Double
+if let seconds = walkSecondsOverride {
+    walkDuration = seconds
+    print(String(format: "[go2-walk-policy-real] walk budget: %.2fs (explicit).", seconds))
+} else {
+    let distance = walkDistanceMeters ?? 1.5
+    walkDuration = distance / measuredSimSpeedMetersPerSecond
+    print(
+        String(
+            format:
+                "[go2-walk-policy-real] walk budget: %.2fs for ~%.2fm, assuming the %.3f m/s "
+                + "measured in SIM. This is open-loop -- the robot has no odometry and cannot "
+                + "confirm the distance actually travelled.",
+            walkDuration, distance, measuredSimSpeedMetersPerSecond))
 }
 
 let rampDuration = 3.0
@@ -166,37 +213,109 @@ do {
 // flat, BEFORE any part of the ramp/policy loop below ever runs -- same
 // pre-flight-check + release + stand-up sequence as go2-hardware-bringup;
 // see that file's identical block for the incident this prevents.
+// The pre-release gate used to be `checkMode() == "damping"`, which could
+// never pass: CheckMode names the loaded motion *service* and answers
+// identically whether it is standing the robot up or limp after L2+B
+// (verified against a real Go2 -- form='0', name='mcf' in both). Posture
+// is read from LowState instead; see Go2WeightBearingCheck and
+// MotionSwitcherClient.checkMode.
 let motionSwitcher = MotionSwitcherClient(transport: transport)
+
+print("[go2-walk-policy-real] waiting for a LowState to check the robot's posture...")
+let postureWaitStart = monotonicSeconds()
+var preReleaseState: LowState?
+while !stopFlag.isSet() {
+    if let state = await latestState.current() {
+        preReleaseState = state
+        break
+    }
+    if monotonicSeconds() - postureWaitStart > connectDeadline {
+        print(
+            "[go2-walk-policy-real] no LowState within \(Int(connectDeadline))s -- nothing has been "
+                + "released and the robot is untouched. Check --domain/--topic-state match the "
+                + "robot's actual configuration, and that go2-observe sees state.")
+        readerTask.cancel()
+        await transport.shutdown()
+        exit(1)
+    }
+    try? await Task.sleep(for: .milliseconds(20))
+}
+guard let preReleaseState else {
+    print("[go2-walk-policy-real] interrupted by Ctrl-C before anything was released.")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(0)
+}
+guard
+    !Go2WeightBearingCheck.isBearingWeight(
+        adapter.observation(from: preReleaseState, stamp: RobotTime(seconds: monotonicSeconds())))
+else {
+    print(
+        "[go2-walk-policy-real] refusing to start: the robot looks like it is standing under its "
+            + "own weight (feet loaded, legs extended). Releasing motion control drops all motor "
+            + "torque immediately, so it would collapse from standing height. Put it in damping "
+            + "mode (L2+B on the physical remote) so it settles to the ground, then re-run.")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(2)
+}
+
 print("[go2-walk-policy-real] checking robot's current motion-control mode...")
 let form: String
 let modeName: String
 do {
     (form, modeName) = try await motionSwitcher.checkMode()
 } catch {
-    print("[go2-walk-policy-real] damping-mode check failed: \(error)")
+    print("[go2-walk-policy-real] motion-control mode check failed: \(error)")
     readerTask.cancel()
     await transport.shutdown()
     exit(1)
 }
-guard modeName == "damping" else {
+if modeName.isEmpty {
+    // Already released -- e.g. a previous run was Ctrl-C'd after its own
+    // release. Calling ReleaseMode again would be a second release against
+    // a switcher that has nothing to release.
+    print("[go2-walk-policy-real] no motion-control service active -- already released.")
+} else {
     print(
-        "[go2-walk-policy-real] refusing to start: robot is not in damping mode "
-            + "(currently: form='\(form)', name='\(modeName)'). Put the robot in damping mode "
-            + "(L2+B on the physical remote) before running this tool.")
-    readerTask.cancel()
-    await transport.shutdown()
-    exit(2)
-}
-print("[go2-walk-policy-real] confirmed damping mode -- releasing motion control...")
-do {
-    try await motionSwitcher.releaseMode()
-} catch {
-    print(
-        "[go2-walk-policy-real] release RPC failed -- robot's onboard motion control state is "
-            + "now unknown; it may be released and uncommanded: \(error)")
-    readerTask.cancel()
-    await transport.shutdown()
-    exit(1)
+        "[go2-walk-policy-real] motion-control service '\(modeName)' (form '\(form)') is active "
+            + "-- releasing...")
+    do {
+        try await motionSwitcher.releaseMode()
+    } catch {
+        print(
+            "[go2-walk-policy-real] release RPC failed -- robot's onboard motion control state is "
+                + "now unknown; it may be released and uncommanded: \(error)")
+        readerTask.cancel()
+        await transport.shutdown()
+        exit(1)
+    }
+
+    // A code==0 reply says the switcher accepted the request, not that the
+    // service is gone. Confirm it actually went inactive before publishing
+    // LowCmd, the same way go2_stand_example.cpp re-queries rather than
+    // trusting the reply. Deliberately no automatic second release on
+    // failure: ReleaseMode is "not known to be safely re-entrant" (see
+    // MotionSwitcherClient.retryInterval), so an unverified state is
+    // reported to the operator rather than papered over with another RPC.
+    let releaseVerifyDeadline = monotonicSeconds() + 10.0
+    var releasedModeName = modeName
+    while monotonicSeconds() < releaseVerifyDeadline {
+        try? await Task.sleep(for: .milliseconds(500))
+        guard let mode = try? await motionSwitcher.checkMode() else { continue }
+        releasedModeName = mode.name
+        if releasedModeName.isEmpty { break }
+    }
+    guard releasedModeName.isEmpty else {
+        print(
+            "[go2-walk-policy-real] release was accepted but motion_switcher still reports "
+                + "'\(releasedModeName)' active after 10s -- the robot's onboard controller may "
+                + "still own the motors, so this tool will not publish LowCmd on top of it.")
+        readerTask.cancel()
+        await transport.shutdown()
+        exit(1)
+    }
+    print("[go2-walk-policy-real] motion control released.")
 }
 
 print("[go2-walk-policy-real] waiting for the robot's first LowState to read its actual starting pose...")
@@ -303,6 +422,17 @@ var secondToLastClipped = [Float](repeating: 0, count: 12)
 var ramp: SoftStartRamp?
 var rampStart: Double?
 var episodeStart: Double?
+/// Set once the walk budget expires. The policy stays in control through
+/// this phase -- it is being commanded to slow down, not overridden --
+/// which is what makes the handover to `lieDown` safe. See
+/// `Go2WalkPolicyStopRamp`: folding straight out of a trot toppled the
+/// robot in 35% of sim runs; decelerating first dropped that to 0.
+let stopRamp = Go2WalkPolicyStopRamp()
+var stopRampStart: Double?
+/// Set once the robot is stationary, and driven to completion from there.
+/// Non-nil means the policy is no longer in control.
+var lieDown: Go2LieDownSequence?
+var lieDownStart: Double?
 let connectStart = monotonicSeconds()
 var consecutivePublishFailures = 0
 
@@ -390,7 +520,20 @@ while !stopFlag.isSet() {
     // immediately at the start of the ramp while kp was still near 60 --
     // a stiffness/damping pairing that never existed before this plan.
     let publishedKd: Double
-    if elapsed < rampDuration {
+    if let sequence = lieDown {
+        // The walk budget expired: the policy is no longer in control, and
+        // this sequence runs to completion regardless of what the policy
+        // would have wanted. Its own first tick reproduces the last pose
+        // and gains the policy commanded, so takeover is not a step input.
+        let lieDownElapsed = now - (lieDownStart ?? now)
+        if lieDownElapsed >= sequence.totalDuration {
+            print(
+                "[go2-walk-policy-real] lie-down complete — robot is folded on the ground. "
+                    + "Stopping.")
+            break
+        }
+        (positions, kp, publishedKd) = sequence.command(elapsed: lieDownElapsed)
+    } else if elapsed < rampDuration {
         (positions, kp) = activeRamp.command(elapsed: elapsed)
         publishedKd = Go2StandUpSequence.kd
     } else {
@@ -401,10 +544,13 @@ while !stopFlag.isSet() {
         let mujocoQ = Go2WalkPolicyJointOrder.toMujocoOrder(unitreeQ)
         let mujocoDq = Go2WalkPolicyJointOrder.toMujocoOrder(unitreeDq)
 
+        let stopRampElapsed = stopRampStart.map { now - $0 }
         let step = Go2WalkPolicyObservationBuilder.buildStep(
             projectedGravity: gravity, jointPositions: mujocoQ, jointVelocities: mujocoDq,
             lastClippedAction: lastClipped, secondToLastClippedAction: secondToLastClipped,
-            elapsedSeconds: now - (episodeStart ?? now))
+            elapsedSeconds: now - (episodeStart ?? now),
+            commandedXVelocity: stopRampElapsed.map { stopRamp.commandedXVelocity(elapsed: $0) }
+                ?? Go2WalkPolicyGaitCommand.cruiseXVelocity)
         history.append(step)
 
         let rawActions = network.act(observationHistory: history.flattened)
@@ -417,6 +563,33 @@ while !stopFlag.isSet() {
         positions = unitreeTargets
         kp = targetKp
         publishedKd = kd
+
+        // Walk budget. Checked *after* this tick's action is computed, so
+        // the lie-down starts from exactly the pose and gains this tick
+        // publishes -- the next iteration takes the branch above with
+        // ~one control period elapsed, which reproduces them.
+        if let elapsed = stopRampElapsed {
+            // Already decelerating -- fold only once the policy has brought
+            // the robot to a stationary stand.
+            if stopRamp.isComplete(elapsed: elapsed) {
+                let sequence = Go2LieDownSequence(
+                    startPose: positions, startKp: kp, startKd: publishedKd)
+                lieDown = sequence
+                lieDownStart = now
+                print(
+                    String(
+                        format: "[go2-walk-policy-real] stopped — lying down over %.1fs.",
+                        sequence.totalDuration))
+            }
+        } else if let walkStart = episodeStart, now - walkStart >= walkDuration {
+            stopRampStart = now
+            print(
+                String(
+                    format:
+                        "[go2-walk-policy-real] walk budget reached (%.2fs) — decelerating to a "
+                        + "stop over %.1fs before lying down.",
+                    now - walkStart, stopRamp.totalDuration))
+        }
     }
 
     let clampedPositions = JointLimitClamp.clamp(positions)

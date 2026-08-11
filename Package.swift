@@ -132,6 +132,9 @@ var targets: [Target] = [
     .executableTarget(
         name: "Go2WalkPolicyDemo", dependencies: ["Go2WalkPolicySim"], path: "Sources/go2-walk-policy-demo"),
     .executableTarget(
+        name: "Go2WalkCalibration", dependencies: ["Go2WalkPolicySim"],
+        path: "Sources/go2-walk-calibration"),
+    .executableTarget(
         name: "Go2WalkPolicyReal",
         dependencies: ["Go2WalkPolicy", "RobotKit", "RobotKitGo2", "RobotKitROS2"],
         path: "Sources/go2-walk-policy-real"),
@@ -153,6 +156,7 @@ var products: [Product] = [
     .executable(name: "go2-hardware-bringup", targets: ["Go2HardwareBringup"]),
     .executable(name: "go2-network-bridge", targets: ["Go2NetworkBridge"]),
     .executable(name: "go2-walk-policy-demo", targets: ["Go2WalkPolicyDemo"]),
+    .executable(name: "go2-walk-calibration", targets: ["Go2WalkCalibration"]),
     .executable(name: "go2-walk-policy-real", targets: ["Go2WalkPolicyReal"]),
 ]
 

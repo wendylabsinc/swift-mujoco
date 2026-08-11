@@ -9,39 +9,26 @@ than go2-hardware-bringup's single soft-start-to-standing motion. Do not
 run it without every item below confirmed.
 
 0. **Put the robot in damping mode**: press L2+B on the physical remote.
-   The robot should go limp and settle to the ground. This tool will
-   refuse to start (and will not touch the robot) if it isn't already in
-   damping mode when it checks -- it does not assume this was done.
+   The robot should go limp and settle to the ground.
 
-   > **MUST BE VERIFIED LIVE, BEFORE ANY MOTION — first live session
-   > only.** Two things about the `motion_switcher` RPC path cannot be
-   > verified from this repository at all; they can only be established
-   > against the real robot. **On the very first live session, run the
-   > pre-flight check ALONE** — connect and let the tool perform its
-   > damping-mode `checkMode()` and nothing else (it already refuses to
-   > proceed when the mode isn't `damping`, so starting with the robot
-   > *not* in damping mode gives you a release-free, motion-free run) —
-   > and confirm it prints a **real mode name**, not merely that it fails
-   > to crash. If `checkMode()` reports an empty mode (`form='',
-   > name=''`) or times out, STOP: one of the two unknowns below is the
-   > likely cause, and no motion should be attempted until it's resolved.
-   > (Doing this once via `go2-hardware-bringup`, whose pre-flight is
-   > identical, covers both tools.)
+   Releasing the robot's onboard motion control drops all motor torque
+   instantly, so it must already be on the floor when that happens.
+
+   > **What the tool actually checks.** Not "damping mode" — the robot
+   > does not report that. `CheckMode` names the loaded motion *service*
+   > (`mcf` here) and reads identically whether it is standing the robot
+   > up or limp after L2+B (verified live 2026-08-10: `form='0',
+   > name='mcf'` in both states). The tool instead reads **posture** from
+   > `LowState` and refuses if the robot looks like it is standing under
+   > its own weight — feet loaded *and* legs extended. See
+   > `Go2WeightBearingCheck`, and `go2-hardware-bringup`'s checklist for
+   > the full explanation; the two tools share this pre-flight.
    >
-   > 1. **DDS QoS mismatch.** This codebase uses best-effort QoS for
-   >    everything, including the `api/motion_switcher/request` and
-   >    `.../response` topics. It is not known from here whether Unitree's
-   >    own `motion_switcher` service publishes/subscribes those topics as
-   >    *reliable*. If the robot's side is reliable, the endpoints may
-   >    never match at all and the RPC will simply time out.
-   > 2. **Empty `typeHash` on the new wire types.** The `Request`/
-   >    `Response`/header types added for this RPC (see
-   >    `Sources/RobotKitGo2/Generated/UnitreeApi/*.swift`) carry an empty
-   >    `typeHash`. Whether that prevents endpoint discovery from matching
-   >    on the robot's real `rmw_cyclonedds_cpp` stack is unverified. The
-   >    same pre-flight-only run smokes this out: a successful
-   >    `checkMode()` proves both directions of the request/response path
-   >    actually matched.
+   > Both first-session `motion_switcher` unknowns (best-effort DDS QoS
+   > matching, and the empty `typeHash` on the new wire types) were
+   > **resolved live on 2026-08-10** with no motion: `CheckMode` returned
+   > a real mode name, which proves both directions of the
+   > request/response path matched.
 1. **Physical safety.** The robot has at least 3 meters of clear, flat,
    obstacle-free space directly in front of it (the trotting command asks
    for ~1.5 m/s forward). No people, pets, furniture, stairs, or drops
@@ -81,6 +68,40 @@ run it without every item below confirmed.
    first real run is exactly the kind of result that should inform
    whether kp/kd tuning or further work is needed before treating this as
    done.
+
+## How the run ends on its own
+
+The run is bounded. `--walk-distance <m>` (default 1.5) or `--walk-seconds
+<n>` sets a budget, timed from the moment the policy takes over — not from
+process start, so stand-up and ramp time don't count against it. When it
+expires:
+
+1. **Deceleration, ~1.0s.** The commanded forward velocity is eased to
+   zero while the *policy stays in control*. It slows down using the gait
+   it was trained for.
+2. **Settle, ~0.5s.** Held at zero velocity so it reaches a stationary
+   stand.
+3. **Lie-down, 3.5s.** Only now does `Go2LieDownSequence` take over:
+   settle to a stand (blending the PD gains from the policy's kp=22/kd=0.5
+   to kp=60/kd=5), hold, fold to the tucked floor pose, hold.
+4. Publishing stops. The robot is already resting folded, so the firmware
+   command timeout costs it nothing.
+
+**Do not shorten step 1 or 2.** Folding straight out of a trot was
+measured in sim to topple the robot in **6 of 17 runs (35%)** — the body
+keeps moving over its planted feet and pitches forward. Decelerating first
+took that to **0 of 17**, with the robot consistently ending folded at
+0.077–0.112m base height.
+
+**The distance is open-loop and imprecise.** The robot has no odometry. The
+budget is converted to time using a forward speed measured *in sim*
+(~0.68 m/s — note the policy does **not** achieve the 1.5 m/s in its own
+command vector). Worse, the stop maneuver's own displacement is not
+repeatable: across budgets from 2.16s to 2.80s the final distance ranged
+0.854m to 1.884m, because how far the robot travels while braking depends
+on where in the gait cycle the budget expired. Treat `--walk-distance` as
+"roughly this far," give it more clearance than you think it needs, and
+expect the real robot to differ from sim again on top of that.
 
 ## What to expect on a detected fall
 

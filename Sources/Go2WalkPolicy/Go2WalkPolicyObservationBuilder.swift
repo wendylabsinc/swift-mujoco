@@ -6,9 +6,14 @@ public enum Go2WalkPolicyObservationBuilder {
     static let obsScaleDofPos: Float = 1.0
     static let obsScaleDofVel: Float = 0.05
 
+    /// - Parameter commandedXVelocity: forward velocity to place in the
+    ///   command segment. Defaults to the fixed cruising command; a caller
+    ///   winding the robot down passes `Go2WalkPolicyStopRamp`'s output so
+    ///   the deceleration actually reaches the network.
     public static func buildStep(
         projectedGravity: (Double, Double, Double), jointPositions: [Float], jointVelocities: [Float],
-        lastClippedAction: [Float], secondToLastClippedAction: [Float], elapsedSeconds: Double
+        lastClippedAction: [Float], secondToLastClippedAction: [Float], elapsedSeconds: Double,
+        commandedXVelocity: Float = Go2WalkPolicyGaitCommand.cruiseXVelocity
     ) -> [Float] {
         precondition(jointPositions.count == 12 && jointVelocities.count == 12)
         precondition(lastClippedAction.count == 12 && secondToLastClippedAction.count == 12)
@@ -24,7 +29,7 @@ public enum Go2WalkPolicyObservationBuilder {
         step.append(Float(projectedGravity.0))
         step.append(Float(projectedGravity.1))
         step.append(Float(projectedGravity.2))
-        step.append(contentsOf: Go2WalkPolicyGaitCommand.scaled)
+        step.append(contentsOf: Go2WalkPolicyGaitCommand.scaled(xVelocity: commandedXVelocity))
         step.append(contentsOf: jointPosDelta)
         step.append(contentsOf: jointVelScaled)
         step.append(contentsOf: lastClippedAction)

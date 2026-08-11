@@ -101,6 +101,18 @@ constrains Apple platforms, and Linux is where this actually deploys.
   forward displacement/fall outcome; a human-watchable counterpart to the
   automated `Go2WalkPolicySimRunnerTests` proof that the port walks forward
   ≥1m without falling. Unconditional — no MLX dependency.
+- `go2-walk-calibration` — sweeps walk budgets through `Go2WalkPolicySim`
+  and prints what the robot actually does: distance walked, what the stop
+  maneuver costs, final base height, and the fall rate across the sweep.
+  This is where the numbers in `go2-walk-policy-real`'s `--walk-distance`
+  conversion and the checklist's warnings come from — measured, not
+  derived. Deliberately an executable rather than a test: it asserts
+  nothing, and a full sweep takes ~35s. Use `-c release`.
+
+      swift run -c release go2-walk-calibration                    # default sweep
+      swift run -c release go2-walk-calibration --walk-only        # walking distance alone
+      swift run -c release go2-walk-calibration --from 50 --to 500 --by 50
+
 - `go2-walk-policy-real` — runs the same ported policy against a real (or
   loopback) Go2 over DDS, reusing `go2-hardware-bringup`'s soft-start ramp,
   joint-limit clamp, and watchdog, plus a policy-specific fall detector. A

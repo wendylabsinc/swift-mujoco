@@ -34,6 +34,23 @@ public enum Go2WalkPolicyGaitCommand {
     /// `raw * scale`, ready to be concatenated into the observation vector.
     public static var scaled: [Float] { zip(raw, scale).map(*) }
 
+    /// The forward velocity this port cruises at -- index 0 of `raw`.
+    ///
+    /// Note this is a command the policy was *trained with*, not a speed it
+    /// achieves: measured in sim, the robot actually travels ~0.68 m/s
+    /// under this command.
+    public static var cruiseXVelocity: Float { raw[0] }
+
+    /// `scaled`, but with the forward velocity replaced -- how
+    /// `Go2WalkPolicyStopRamp` decelerates the robot through the policy
+    /// itself instead of overriding its joint targets. Every other entry of
+    /// the command vector is left exactly as trained.
+    public static func scaled(xVelocity: Float) -> [Float] {
+        var overridden = raw
+        overridden[0] = xVelocity
+        return zip(overridden, scale).map(*)
+    }
+
     /// Named accessors for the indices callers actually read directly,
     /// instead of inlining `raw[4]`/`raw[5]`/`raw[6]`/`raw[7]` magic indices
     /// at each call site (`Go2WalkPolicyGaitClock`,
