@@ -11,22 +11,22 @@ private func outcome(seed: UInt64, distance: Double, fell: Bool) -> EpisodeOutco
 }
 
 @Test func percentileOfASingleValueIsThatValue() {
-    #expect(percentile([1.5], 0.5) == 1.5)
+    #expect(percentileOfSorted([1.5], 0.5) == 1.5)
 }
 
 @Test func percentileInterpolatesBetweenNeighbours() {
     // p50 of [0, 10] sits exactly between them.
-    #expect(percentile([0, 10], 0.5) == 5)
+    #expect(percentileOfSorted([0, 10], 0.5) == 5)
 }
 
 @Test func percentileAtTheExtremesIsMinAndMax() {
     let values = [1.0, 2.0, 3.0, 4.0]
-    #expect(percentile(values, 0) == 1.0)
-    #expect(percentile(values, 1) == 4.0)
+    #expect(percentileOfSorted(values, 0) == 1.0)
+    #expect(percentileOfSorted(values, 1) == 4.0)
 }
 
 @Test func percentileOfAnEmptySetIsZero() {
-    #expect(percentile([], 0.5) == 0)
+    #expect(percentileOfSorted([], 0.5) == 0)
 }
 
 @Test func scalarMetricsSummariseAsPercentiles() {
@@ -145,6 +145,6 @@ private func outcome(seed: UInt64, distance: Double, fell: Bool) -> EpisodeOutco
 
 @Test func percentilePreconditionAcceptsSortedInput() {
     // Verify that the sorted precondition doesn't break normal, sorted input
-    #expect(percentile([1.0, 2.0, 3.0], 0.5) == 2.0)
-    #expect(percentile([0.0, 5.0, 10.0, 15.0], 0.25) == 3.75)
+    #expect(percentileOfSorted([1.0, 2.0, 3.0], 0.5) == 2.0)
+    #expect(percentileOfSorted([0.0, 5.0, 10.0, 15.0], 0.25) == 3.75)
 }

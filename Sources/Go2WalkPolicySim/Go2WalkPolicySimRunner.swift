@@ -88,12 +88,6 @@ public final class Go2WalkPolicySimRunner {
         // joint pose here is deliberately this policy's own stance, not
         // Go2TrainingEnv.defaultPose.
         //
-        // conditions.yawJitter is deliberately NOT applied here:
-        // Go2Simulator.reset takes only base height and joint positions, and
-        // adding base-orientation reset is new simulator surface belonging
-        // to a later sub-project. Leave it unread rather than silently
-        // pretend it was honored.
-        //
         // The offsets are applied directly, not re-drawn from a
         // seeded generator here: `Conditions.derive` is the single source of
         // randomness. Re-seeding a generator from `conditions.seed` in this
@@ -105,7 +99,8 @@ public final class Go2WalkPolicySimRunner {
         )
         let jitteredPose = zip(startPoseUnitree, conditions.jointPoseOffsets).map(+)
         simulator.reset(
-            baseHeight: 0.32 + conditions.baseHeightJitter, jointPositions: jitteredPose)
+            baseHeight: 0.32 + conditions.baseHeightJitter, jointPositions: jitteredPose,
+            yaw: conditions.yawJitter)
 
         var history = Go2WalkPolicyObservationHistory()
         var lastClipped = [Float](repeating: 0, count: 12)
@@ -148,13 +143,10 @@ public final class Go2WalkPolicySimRunner {
                     jointPositions: (0..<12).map { Double(state.motorState[$0].q) },
                     jointVelocities: (0..<12).map { Double(state.motorState[$0].dq) },
                     // Repeats the last PD target actually applied -- see
-                    // the comment on `lastCommandedPositions` above. If no
-                    // command was EVER applied (a fall detected at step 0,
-                    // before the loop's first `applyLowCmd`), there is no
-                    // target to repeat: record the robot's own resting
-                    // joint positions with zero gains, matching the
-                    // physical fact that no active control had yet been
-                    // asserted, rather than fabricating a target.
+                    // the comment on `lastCommandedPositions` above. The
+                    // `commandedKp == 0 && commandedKd == 0` sentinel this
+                    // falls back to when no command was EVER applied is
+                    // documented on `Trace.Tick` itself.
                     commandedPositions: lastCommandedPositions
                         ?? (0..<12).map { Double(state.motorState[$0].q) },
                     commandedKp: lastCommandedPositions == nil ? 0 : lastCommandedKp,
@@ -167,7 +159,8 @@ public final class Go2WalkPolicySimRunner {
                     angularVelocity: SIMD3(
                         Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
                         Double(state.imuState.gyroscope[2])),
-                    footContacts: (0..<4).map { state.footForce[$0] > 1 }))
+                    footContacts: (0..<4).map { state.footForce[$0] > 1 },
+                    footForces: state.footForce.map { Double($0) }))
         }
 
         var lieDown: Go2LieDownSequence?
@@ -248,7 +241,8 @@ public final class Go2WalkPolicySimRunner {
                         angularVelocity: SIMD3(
                             Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
                             Double(state.imuState.gyroscope[2])),
-                        footContacts: (0..<4).map { state.footForce[$0] > 1 }))
+                        footContacts: (0..<4).map { state.footForce[$0] > 1 },
+                        footForces: state.footForce.map { Double($0) }))
                 for _ in 0..<Go2Simulator.controlDecimation {
                     simulator.step()
                 }
@@ -323,7 +317,8 @@ public final class Go2WalkPolicySimRunner {
                     angularVelocity: SIMD3(
                         Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
                         Double(state.imuState.gyroscope[2])),
-                    footContacts: (0..<4).map { state.footForce[$0] > 1 }))
+                    footContacts: (0..<4).map { state.footForce[$0] > 1 },
+                    footForces: state.footForce.map { Double($0) }))
 
             secondToLastClipped = lastClipped
             lastClipped = clipped

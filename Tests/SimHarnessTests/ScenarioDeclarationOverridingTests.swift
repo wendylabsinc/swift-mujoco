@@ -4,7 +4,6 @@ import Testing
 @testable import SimHarness
 
 private struct StubScenario: SimScenario {
-    let name = "stub"
     func run(conditions: Conditions) throws -> Trace {
         Trace(ticks: [], conditions: conditions, terminatedEarly: false)
     }

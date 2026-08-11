@@ -18,7 +18,8 @@ private func trace(
             projectedGravity: SIMD3(0, 0, -1),
             orientation: SIMD4(1, 0, 0, 0),
             angularVelocity: SIMD3(0, 0, 0),
-            footContacts: [true, true, true, true])
+            footContacts: [true, true, true, true],
+            footForces: [Double](repeating: 0, count: 4))
     }
     return Trace(
         ticks: ticks, conditions: Conditions.derive(seed: 1, axes: [:], bounds: .none),
@@ -52,12 +53,15 @@ private func trace(
     #expect(value == .scalar(0.09))
 }
 
+/// The peak is placed in the FIRST tick, not the last: a reduction that
+/// only ever looked at the most recent tick (e.g. `ticks.last`) would still
+/// pass if the fast tick came last, so this is the case that actually
+/// forces scanning every tick.
 @Test func peakJointVelocityIsTheLargestAbsoluteAcrossAllTicksAndJoints() {
-    var slow = [Double](repeating: 0.5, count: 12)
-    var fast = [Double](repeating: 0.5, count: 12)
-    fast[7] = -9.0
+    let fast = [Double](repeating: 0.5, count: 12).enumerated().map { $0.offset == 7 ? -9.0 : $0.element }
+    let slow = [Double](repeating: 0.5, count: 12)
     let value = Metric.peakJointVelocity.reduce(
-        trace(positions: [(0, 0.3), (1, 0.3)], velocities: [slow, fast]))
+        trace(positions: [(0, 0.3), (1, 0.3)], velocities: [fast, slow]))
     #expect(value == .scalar(9.0))
 }
 

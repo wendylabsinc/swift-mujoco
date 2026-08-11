@@ -18,7 +18,8 @@ private func tick(
         projectedGravity: SIMD3(0, 0, -1),
         orientation: orientation,
         angularVelocity: angularVelocity,
-        footContacts: [true, true, true, true])
+        footContacts: [true, true, true, true],
+        footForces: [Double](repeating: 0, count: 4))
 }
 
 @Test func traceDurationIsElapsedTimeAcrossItsTicks() {
@@ -68,7 +69,8 @@ private func tick(
         projectedGravity: SIMD3(0, 0, -1),
         orientation: quaternion,
         angularVelocity: angVel,
-        footContacts: [true, true, true, true])
+        footContacts: [true, true, true, true],
+        footForces: [Double](repeating: 0, count: 4))
     #expect(tick.orientation == quaternion)
     #expect(tick.angularVelocity == angVel)
 }

@@ -33,7 +33,7 @@
 | `Sources/SimHarness/Report.swift` | Percentiles, rates, `ScenarioReport`, text rendering |
 | `Sources/SimHarness/SweepRunner.swift` | Runs a declaration's episodes, collects results, tolerates per-episode failure |
 | `Sources/SimHarnessGo2/Go2WalkScenario.swift` | `SimScenario` conformance wrapping `Go2WalkPolicySimRunner`, incl. jitter application |
-| `Sources/sim/main.swift` | CLI: `list`, `run --scenario`, `--format` |
+| `Sources/sim/main.swift` | CLI: `list`, `run --scenario` |
 | `Tests/SimHarnessTests/*` | Pure tests, no MuJoCo |
 | `Tests/SimHarnessGo2Tests/Go2WalkScenarioTests.swift` | One MuJoCo-backed integration test |
 

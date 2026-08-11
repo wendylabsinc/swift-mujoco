@@ -103,6 +103,12 @@ on where in the gait cycle the budget expired. Treat `--walk-distance` as
 "roughly this far," give it more clearance than you think it needs, and
 expect the real robot to differ from sim again on top of that.
 
+All four numbers above (35%, 0%, ~0.68 m/s, 0.854–1.884m) are reproduced,
+seeded and versioned by `swift run -c release sim run --scenario
+walk-then-stop` (fall rate) and `swift run -c release sim run --scenario
+walk-only` (walking speed) -- see the `sim` bullet in the README -- rather
+than being one-off numbers to trust by eye.
+
 ## What to expect on a detected fall
 
 When the fall detector triggers, `go2-walk-policy-real` **stops publishing

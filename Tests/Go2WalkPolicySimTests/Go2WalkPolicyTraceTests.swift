@@ -39,6 +39,37 @@ private func resolvedModelPath() throws -> String? {
     #expect(abs(traced - result.forwardDisplacementMeters) < 1e-9)
 }
 
+/// `footContacts` thresholds away magnitude; a metric like peak impact
+/// force or left/right load asymmetry needs the raw per-leg signal
+/// instead. This is the test that would catch `footForces` silently going
+/// unrecorded (all zero) or collapsing to a single repeated value.
+@Test func walkingEpisodeRecordsNonTrivialFootForces() throws {
+    guard let modelXMLPath = try resolvedModelPath() else { return }
+    let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
+
+    let result = runner.runEpisode(maxSteps: 60)
+
+    let allForces = result.trace.ticks.flatMap { $0.footForces }
+    #expect(allForces.contains { $0 > 0 }, "expected at least one nonzero foot-force reading")
+    #expect(Set(allForces).count > 1, "expected foot forces to vary, not read as one repeated value")
+}
+
+/// `maxSteps: 0` never enters the control loop, so `appendTerminalTick`
+/// fires with `lastCommandedPositions` still nil -- the only path that
+/// exercises the `commandedKp == 0 && commandedKd == 0` "no command was
+/// ever applied" sentinel documented on `Trace.Tick`. Every other test in
+/// this file runs at least one control step first.
+@Test func zeroStepEpisodeRecordsTheNoCommandSentinel() throws {
+    guard let modelXMLPath = try resolvedModelPath() else { return }
+    let runner = try Go2WalkPolicySimRunner(modelXMLPath: modelXMLPath)
+
+    let result = runner.runEpisode(maxSteps: 0)
+
+    #expect(result.trace.ticks.count == 1)
+    #expect(result.trace.ticks[0].commandedKp == 0)
+    #expect(result.trace.ticks[0].commandedKd == 0)
+}
+
 /// The walk-to-lie-down handover is where trace/scalar agreement
 /// previously broke silently (a 1.95mm displacement and 2.35mm final-height
 /// disagreement, via the normal end-of-loop return -- this episode never

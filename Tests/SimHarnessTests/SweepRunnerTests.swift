@@ -4,7 +4,6 @@ import Testing
 @testable import SimHarness
 
 private struct FixedDistanceScenario: SimScenario {
-    let name = "fixed"
     let distance: Double
     func run(conditions: Conditions) throws -> Trace {
         func tick(time: Double, x: Double) -> Trace.Tick {
@@ -18,7 +17,8 @@ private struct FixedDistanceScenario: SimScenario {
                 projectedGravity: SIMD3(0, 0, -1),
                 orientation: SIMD4(1, 0, 0, 0),
                 angularVelocity: SIMD3(0, 0, 0),
-                footContacts: [true, true, true, true])
+                footContacts: [true, true, true, true],
+                footForces: [Double](repeating: 0, count: 4))
         }
         return Trace(
             ticks: [tick(time: 0, x: 0), tick(time: 1, x: distance)],
@@ -27,7 +27,6 @@ private struct FixedDistanceScenario: SimScenario {
 }
 
 private struct ThrowingOnOneSeedScenario: SimScenario {
-    let name = "throws"
     let badSeed: UInt64
     struct Boom: Error, CustomStringConvertible { let description = "boom" }
     func run(conditions: Conditions) throws -> Trace {
@@ -49,8 +48,13 @@ private struct ThrowingOnOneSeedScenario: SimScenario {
         ScenarioDeclaration(
             name: "s", executor: FixedDistanceScenario(distance: 1.5), axes: [:],
             seeds: 1...3, jitter: .none, metrics: [.forwardDistance, .fell]))
+    // `!= nil` alone would pass even if only one of three episodes reported
+    // a metric -- this is also the only end-to-end exercise of
+    // `sampleCounts`, so pin it against the actual episode count.
     #expect(report.summaries["forwardDistance"] != nil)
     #expect(report.summaries["fell"] != nil)
+    #expect(report.sampleCounts["forwardDistance"] == 3)
+    #expect(report.sampleCounts["fell"] == 3)
 }
 
 /// One bad episode must not discard the other 169.

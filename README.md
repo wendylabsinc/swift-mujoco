@@ -111,13 +111,17 @@ constrains Apple platforms, and Linux is where this actually deploys.
 
       swift run -c release sim list
       swift run -c release sim run --scenario walk-then-stop
+      swift run -c release sim run --scenario walk-budget-sweep
       swift run -c release sim run --scenario walk-only
-      swift run -c release sim run --scenario walk-then-stop --seeds 1 --from 108 --to 140 --by 2
+      swift run -c release sim run --scenario walk-then-stop --seed 4242
 
-  Known gap: `Conditions.yawJitter` is derived but not yet applied —
-  `Go2Simulator.reset` takes base height and joint positions only, so
-  base-orientation jitter waits for the simulator surface added in
-  sub-project 3.
+  Three scenarios: `walk-then-stop` sweeps a walk-then-decelerate-and-fold
+  budget; `walk-budget-sweep` is the same walk-budget axis with a single
+  seed and no jitter, reproducing the original deterministic
+  measurements; `walk-only` is axis-free -- no budget, no stop, just
+  walking for a fixed episode length -- for a walking-speed measurement
+  the other two cannot give cleanly, since they always end by decelerating
+  and folding.
 
 - `go2-walk-policy-real` — runs the same ported policy against a real (or
   loopback) Go2 over DDS, reusing `go2-hardware-bringup`'s soft-start ramp,

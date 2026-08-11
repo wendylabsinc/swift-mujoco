@@ -23,13 +23,31 @@ public struct Trace: Sendable {
         /// Base angular velocity (rad/s), body frame.
         public var angularVelocity: SIMD3<Double>
         /// Foot contact states, 4 entries (FR, FL, RR, RL) in `Go2JointMap.unitreeOrder`.
+        /// A convenience derived from `footForces` at a threshold of 1.0 N --
+        /// not a second, independently-recorded signal. A metric that needs
+        /// magnitude (peak impact force, left/right load asymmetry) cannot be
+        /// written against this field; use `footForces` instead.
         public var footContacts: [Bool]
+        /// Per-leg contact-normal-force magnitude (newtons), 4 entries, same
+        /// order as `footContacts`. The unreduced signal `footContacts`
+        /// thresholds away -- recorded so a magnitude-based metric can be
+        /// added later as a pure reduction over `Trace`, without editing
+        /// whatever runner produced it.
+        public var footForces: [Double]
 
+        /// `commandedKp == 0 && commandedKd == 0` is the sentinel for "no
+        /// command was ever applied" (e.g. the fall detector triggered at
+        /// step 0, before the first control command) -- not a real
+        /// zero-gain command. `commandedPositions` in that case repeats the
+        /// robot's own resting joint positions rather than a fabricated
+        /// target. A metric reducing over commanded effort must treat this
+        /// tick as "no active control", not as a genuine zero.
         public init(
             time: Double, jointPositions: [Double], jointVelocities: [Double],
             commandedPositions: [Double], commandedKp: Double, commandedKd: Double,
             basePosition: SIMD3<Double>, projectedGravity: SIMD3<Double>,
-            orientation: SIMD4<Double>, angularVelocity: SIMD3<Double>, footContacts: [Bool]
+            orientation: SIMD4<Double>, angularVelocity: SIMD3<Double>, footContacts: [Bool],
+            footForces: [Double]
         ) {
             self.time = time
             self.jointPositions = jointPositions
@@ -42,6 +60,7 @@ public struct Trace: Sendable {
             self.orientation = orientation
             self.angularVelocity = angularVelocity
             self.footContacts = footContacts
+            self.footForces = footForces
         }
     }
 

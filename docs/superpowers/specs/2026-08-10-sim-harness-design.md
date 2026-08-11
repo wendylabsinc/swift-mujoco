@@ -234,13 +234,14 @@ failing episode.
 
 ### CLI
 
-`swift run sim`, with `go2-walk-calibration` folded in as the first
-scenario and retained as an alias so the README instructions do not churn.
+`swift run sim`, replacing `go2-walk-calibration` outright: its numbers
+are now reproduced by the `walk-then-stop` scenario, not kept as a CLI
+alias.
 
 ```
 swift run -c release sim list
 swift run -c release sim run --scenario walk-then-stop
-swift run -c release sim run --scenario walk-then-stop --seeds 1 --format json
+swift run -c release sim run --scenario walk-then-stop --seed 4242
 ```
 
 No SwiftPM command plugin in this sub-project. `swift run` is sufficient

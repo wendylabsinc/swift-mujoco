@@ -7,7 +7,5 @@
 /// `Trace`, so a scenario cannot restrict which questions may be asked of
 /// its episodes.
 public protocol SimScenario: Sendable {
-    /// Stable across runs -- it keys baselines in sub-project 2.
-    var name: String { get }
     func run(conditions: Conditions) throws -> Trace
 }

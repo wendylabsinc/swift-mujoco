@@ -16,11 +16,27 @@ public struct AxisRange: Sendable, Equatable {
     /// otherwise stops at the last value that does not overshoot.
     public static func range(_ bounds: ClosedRange<Double>, by step: Double) -> AxisRange {
         precondition(step > 0, "axis step must be positive, got \(step)")
+        // A non-finite bound (`--to inf`) would otherwise loop forever,
+        // allocating -- guarded here too, not only in the `sim` CLI's own
+        // flag parsing, so any other caller of this public API (a test, a
+        // future second CLI) gets the same protection.
+        precondition(
+            bounds.lowerBound.isFinite && bounds.upperBound.isFinite && step.isFinite,
+            "axis bounds and step must be finite, got \(bounds.lowerBound)...\(bounds.upperBound) by \(step)"
+        )
         var values: [Double] = []
-        var value = bounds.lowerBound
-        while value <= bounds.upperBound {
+        var i = 0
+        while true {
+            // Computed from `lowerBound` and `i` directly, not by repeated
+            // `+=`: accumulating the step (as `0.1, 0.2, 0.3, ...`) drifts
+            // with floating-point error -- `.range(0...1, by: 0.1)` used to
+            // stop at 0.9999999999999999, one step short of 1.0, and that
+            // drifted value would then land in `Conditions.axes` and key a
+            // baseline.
+            let value = bounds.lowerBound + Double(i) * step
+            if value > bounds.upperBound { break }
             values.append(value)
-            value += step
+            i += 1
         }
         return AxisRange(values: values)
     }
@@ -30,6 +46,9 @@ public struct AxisRange: Sendable, Equatable {
 /// `SimScenario` protocol is behavior. Keeping them separate is what stops
 /// sweep configuration leaking into every conformer.
 public struct ScenarioDeclaration: Sendable {
+    /// Human-readable, stable across runs -- it keys baselines in
+    /// sub-project 2. (`SimScenario.run`'s executor has no `name` of its
+    /// own; this is the only place one is declared.)
     public let name: String
     public let executor: any SimScenario
     public let axes: [String: AxisRange]

@@ -1,5 +1,4 @@
 // Sources/SimHarness/Report.swift
-import Foundation
 
 /// One episode's measured values, or the reason it could not be measured.
 public struct EpisodeOutcome: Sendable {
@@ -22,11 +21,13 @@ public enum MetricSummary: Sendable, Equatable {
     case rate(Double)
 }
 
-/// Linear-interpolated percentile over an already-sorted array.
-public func percentile(_ sorted: [Double], _ fraction: Double) -> Double {
+/// Linear-interpolated percentile over an already-sorted array. The name
+/// says so, since the precondition it enforces otherwise reads as an
+/// unmotivated restriction on an unqualified global.
+public func percentileOfSorted(_ sorted: [Double], _ fraction: Double) -> Double {
     precondition(
         zip(sorted, sorted.dropFirst()).allSatisfy(<=),
-        "percentile(_:_:) requires a pre-sorted array; got an unsorted one")
+        "percentileOfSorted(_:_:) requires a pre-sorted array; got an unsorted one")
     guard !sorted.isEmpty else { return 0 }
     guard sorted.count > 1 else { return sorted[0] }
     let position = fraction * Double(sorted.count - 1)
@@ -34,6 +35,37 @@ public func percentile(_ sorted: [Double], _ fraction: Double) -> Double {
     let upper = Int(position.rounded(.up))
     guard lower != upper else { return sorted[lower] }
     return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - Double(lower))
+}
+
+/// Right-pads `string` with spaces to `width`, or returns it unchanged if
+/// already at or beyond that length. A local helper rather than
+/// Foundation's `String.padding(toLength:withPad:startingAt:)`: that call
+/// is itself a Foundation API, so using it would keep the import this fix
+/// exists to drop, and `String(format: "%-20@", _ as NSString)` -- the
+/// previous approach -- silently does not pad at all on Darwin.
+private func rightPadded(_ string: String, toWidth width: Int) -> String {
+    let deficit = width - string.count
+    guard deficit > 0 else { return string }
+    return string + String(repeating: " ", count: deficit)
+}
+
+/// Formats `value` with exactly `places` digits after the decimal point,
+/// without `String(format:)` -- also a Foundation API, and this file has no
+/// other reason to import it once the two helpers above replace the `%-20@`
+/// rendering. Built from integer arithmetic rather than `pow` for the same
+/// reason: `pow` lives in `Darwin`/`Glibc`, imported today only by way of
+/// `Foundation` re-exporting it.
+private func fixedDecimal(_ value: Double, places: Int) -> String {
+    var scale = 1.0
+    for _ in 0..<places { scale *= 10 }
+    let scaledMagnitude = Int((abs(value) * scale).rounded())
+    let scaleInt = Int(scale)
+    let whole = scaledMagnitude / scaleInt
+    let fractionDigits = String(scaledMagnitude % scaleInt)
+    let sign = value < 0 && scaledMagnitude != 0 ? "-" : ""
+    guard places > 0 else { return "\(sign)\(whole)" }
+    let leadingZeros = String(repeating: "0", count: max(0, places - fractionDigits.count))
+    return "\(sign)\(whole).\(leadingZeros)\(fractionDigits)"
 }
 
 public struct ScenarioReport: Sendable {
@@ -72,9 +104,9 @@ public struct ScenarioReport: Sendable {
             let sorted = values.sorted()
             summaries[name] = .percentiles(
                 min: sorted.first ?? 0,
-                p10: percentile(sorted, 0.10),
-                p50: percentile(sorted, 0.50),
-                p90: percentile(sorted, 0.90),
+                p10: percentileOfSorted(sorted, 0.10),
+                p50: percentileOfSorted(sorted, 0.50),
+                p90: percentileOfSorted(sorted, 0.90),
                 max: sorted.last ?? 0)
         }
         for (name, values) in flags {
@@ -95,20 +127,22 @@ public struct ScenarioReport: Sendable {
             let suffix = sampleCount < measuredCount
                 ? "  (from \(sampleCount) of \(measuredCount) episodes)"
                 : ""
+            let paddedName = rightPadded(name, toWidth: 20)
             switch summaries[name] {
             case .percentiles(let min, let p10, let p50, let p90, let max):
+                let f = { fixedDecimal($0, places: 3) }
                 lines.append(
-                    String(
-                        format: "  %-20@  min %.3f  p10 %.3f  p50 %.3f  p90 %.3f  max %.3f",
-                        name as NSString, min, p10, p50, p90, max) + suffix)
+                    "  \(paddedName)  min \(f(min))  p10 \(f(p10))"
+                        + "  p50 \(f(p50))  p90 \(f(p90))  max \(f(max))"
+                        + suffix)
             case .rate(let rate):
-                lines.append(String(format: "  %-20@  rate %.1f%%", name as NSString, rate * 100) + suffix)
+                lines.append("  \(paddedName)  rate \(fixedDecimal(rate * 100, places: 1))%" + suffix)
             case nil:
                 continue
             }
         }
         if !failedEpisodes.isEmpty {
-            lines.append("failed episodes (re-run with --seeds <seed>):")
+            lines.append("failed episodes (re-run with --seed <seed>):")
             for failure in failedEpisodes {
                 lines.append("  seed \(failure.seed): \(failure.reason)")
             }

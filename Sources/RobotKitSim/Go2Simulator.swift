@@ -156,7 +156,11 @@ public final class Go2Simulator {
     /// computation, routed through this simulator's own canonical-order
     /// `qposAddressForJoint` rather than a second, separately-resolved
     /// joint-address table.
-    public func reset(baseHeight: Double, jointPositions: [Double]) {
+    /// - Parameter yaw: base heading, radians, about the world +z axis.
+    ///   `0` (the default) keeps every existing caller's behavior
+    ///   unchanged -- an identity base orientation, level and facing the
+    ///   model's own forward axis.
+    public func reset(baseHeight: Double, jointPositions: [Double], yaw: Double = 0) {
         precondition(
             jointPositions.count == Go2Adapter.jointCount,
             "jointPositions must have \(Go2Adapter.jointCount) entries, got \(jointPositions.count)")
@@ -164,10 +168,17 @@ public final class Go2Simulator {
         data.setQpos(at: baseQposAdr + 0, 0)
         data.setQpos(at: baseQposAdr + 1, 0)
         data.setQpos(at: baseQposAdr + 2, baseHeight)
-        data.setQpos(at: baseQposAdr + 3, 1)  // quat w
-        data.setQpos(at: baseQposAdr + 4, 0)  // quat x
-        data.setQpos(at: baseQposAdr + 5, 0)  // quat y
-        data.setQpos(at: baseQposAdr + 6, 0)  // quat z
+        // A pure yaw rotation about +z, via the same `euler2Quat` this
+        // module already uses elsewhere for Euler<->quaternion conversion
+        // (roll = pitch = 0 reduces it to (cos(yaw/2), 0, 0, sin(yaw/2)),
+        // in (w, x, y, z) order matching every other quaternion in this
+        // codebase). At yaw == 0 this is the identity quaternion every
+        // caller previously got.
+        let baseQuat = euler2Quat(roll: 0, pitch: 0, yaw: yaw)
+        data.setQpos(at: baseQposAdr + 3, baseQuat.w)
+        data.setQpos(at: baseQposAdr + 4, baseQuat.x)
+        data.setQpos(at: baseQposAdr + 5, baseQuat.y)
+        data.setQpos(at: baseQposAdr + 6, baseQuat.z)
         for (c, position) in jointPositions.enumerated() {
             data.setQpos(at: qposAddressForJoint[c], position)
         }

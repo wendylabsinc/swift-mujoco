@@ -14,10 +14,12 @@ import Testing
 @Test func differentSeedsGiveDifferentJitter() {
     let first = Conditions.derive(seed: 1, axes: [:], bounds: .default)
     let second = Conditions.derive(seed: 2, axes: [:], bounds: .default)
-    #expect(
-        first.jointPoseJitter != second.jointPoseJitter
-            || first.baseHeightJitter != second.baseHeightJitter
-            || first.yawJitter != second.yawJitter)
+    // Asserted per field, not OR'd together: an OR passes as long as ANY
+    // one field differs, so a bug that hard-codes (or otherwise fails to
+    // vary) one or two of the three fields across seeds would still pass.
+    #expect(first.jointPoseJitter != second.jointPoseJitter)
+    #expect(first.baseHeightJitter != second.baseHeightJitter)
+    #expect(first.yawJitter != second.yawJitter)
 }
 
 @Test func derivedConditionsCarryTheirSeedAndAxes() {

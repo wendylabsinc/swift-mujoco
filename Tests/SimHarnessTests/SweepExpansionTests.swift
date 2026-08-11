@@ -4,7 +4,6 @@ import Testing
 @testable import SimHarness
 
 private struct StubScenario: SimScenario {
-    let name = "stub"
     func run(conditions: Conditions) throws -> Trace {
         Trace(ticks: [], conditions: conditions, terminatedEarly: false)
     }
@@ -28,6 +27,17 @@ private func declaration(
 
 @Test func explicitValuesAxisIsUsedAsGiven() {
     #expect(AxisRange.values([1, 5, 20]).values == [1, 5, 20])
+}
+
+/// Accumulating the step by repeated `+=` drifts: `0.1 + 0.1 + ... `
+/// (ten times) lands on 0.9999999999999999, one step short of the
+/// declared upper bound of 1.0, and that drifted value would then key a
+/// baseline in `Conditions.axes`. Computing each value directly from
+/// `lowerBound + i * step` does not have this failure mode.
+@Test func fractionalStepReachesItsUpperBoundExactly() {
+    let values = AxisRange.range(0...1, by: 0.1).values
+    #expect(values.count == 11)
+    #expect(values.last == 1.0)
 }
 
 @Test func expansionIsTheProductOfAxisValuesAndSeeds() {
