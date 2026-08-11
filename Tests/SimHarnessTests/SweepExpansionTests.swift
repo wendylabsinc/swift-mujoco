@@ -1,0 +1,67 @@
+// Tests/SimHarnessTests/SweepExpansionTests.swift
+import Testing
+
+@testable import SimHarness
+
+private struct StubScenario: SimScenario {
+    let name = "stub"
+    func run(conditions: Conditions) throws -> Trace {
+        Trace(ticks: [], conditions: conditions, terminatedEarly: false)
+    }
+}
+
+private func declaration(
+    axes: [String: AxisRange], seeds: ClosedRange<UInt64>
+) -> ScenarioDeclaration {
+    ScenarioDeclaration(
+        name: "test", executor: StubScenario(), axes: axes, seeds: seeds,
+        jitter: .default, metrics: [.forwardDistance])
+}
+
+@Test func rangeAxisExpandsInclusiveOfItsUpperBound() {
+    #expect(AxisRange.range(108...114, by: 2).values == [108, 110, 112, 114])
+}
+
+@Test func rangeAxisThatDoesNotDivideEvenlyStopsBeforeOvershooting() {
+    #expect(AxisRange.range(108...115, by: 2).values == [108, 110, 112, 114])
+}
+
+@Test func explicitValuesAxisIsUsedAsGiven() {
+    #expect(AxisRange.values([1, 5, 20]).values == [1, 5, 20])
+}
+
+@Test func expansionIsTheProductOfAxisValuesAndSeeds() {
+    let expanded = declaration(
+        axes: ["walkSteps": .range(108...114, by: 2)], seeds: 1...10
+    ).expand()
+    #expect(expanded.count == 40)  // 4 budgets x 10 seeds
+}
+
+@Test func expansionWithNoAxesIsOneEpisodePerSeed() {
+    #expect(declaration(axes: [:], seeds: 1...5).expand().count == 5)
+}
+
+@Test func expandedConditionsCarryTheirAxisValue() {
+    let expanded = declaration(
+        axes: ["walkSteps": .values([110])], seeds: 1...3
+    ).expand()
+    #expect(expanded.allSatisfy { $0.axes["walkSteps"] == 110 })
+    #expect(Set(expanded.map(\.seed)) == Set([1, 2, 3]))
+}
+
+/// Two axes multiply. Sub-project 3 sweeps friction alongside a budget,
+/// so this cannot be special-cased to one axis.
+@Test func twoAxesProduceTheirCartesianProduct() {
+    let expanded = declaration(
+        axes: ["a": .values([1, 2]), "b": .values([10, 20, 30])], seeds: 1...1
+    ).expand()
+    #expect(expanded.count == 6)
+}
+
+/// Expansion must be deterministic in order as well as content, or a
+/// sweep's Nth episode means something different between runs.
+@Test func expansionOrderIsStableAcrossCalls() {
+    let declared = declaration(
+        axes: ["a": .values([1, 2]), "b": .values([10, 20])], seeds: 1...2)
+    #expect(declared.expand() == declared.expand())
+}
