@@ -1,19 +1,29 @@
 # Stagefile.go2-walk-policy-real
 #
-# NOT currently used for deployment (Dockerfile.go2-walk-policy-real is) --
-# kept for later, same reasons as the repo's other Stagefile
-# (go2-network-bridge's): Stagefile support doesn't exist in any released
-# wendy CLI yet (only the unmerged jo/fast branch, which also expects the
-# file named build.stagefile.yaml, not Stagefile), and cyclonedds-dev's
-# jammy/arm64 apt unavailability would need a from-source build this DSL
-# doesn't support. See docs/superpowers/plans/2026-08-09-go2-walk-policy-port.md.
+# NOT currently used for deployment -- kept for later, same reason as the repo's
+# other Stagefile (go2-network-bridge's): the wendy CLI reads exactly one
+# Stagefile per project, named build.stagefile.yaml, so making this the active
+# build path means choosing which of this repo's products that one file builds.
+# See docs/superpowers/plans/2026-08-09-go2-walk-policy-port.md.
 #
-# SAFETY: same as the Dockerfile -- do not add --confirm-real-motion to the
-# entrypoint exec below if this is ever made the active deployment path.
+# Two claims in this header used to be wrong and are worth not re-deriving:
+# there is no Dockerfile.go2-walk-policy-real (it does not exist in this repo),
+# and cyclonedds-dev is *not* unavailable here -- that is a jammy/arm64 problem,
+# and this builds on noble, where apt has it. No from-source build is needed.
+#
+# It was, however, missing a workdir: a build stage's RUN executes in the
+# stage's workdir, and a stage declaring none has no WORKDIR at all, so
+# `swift build` ran in / while the source sat in /app and failed with
+# "Could not find Package.swift". It was also single-stage, which put the whole
+# Swift toolchain and every object file in the deployed image.
+#
+# SAFETY: same as before -- do not add --confirm-real-motion to the entrypoint
+# exec below if this is ever made the active deployment path.
 version: 1
 stages:
-  - name: walk-policy-real
+  - name: builder
     from: swift:6.3-noble
+    workdir: /app
     install:
       apt:
         packages: [cyclonedds-dev]
@@ -24,5 +34,15 @@ stages:
     build:
       lang: swift
       product: go2-walk-policy-real
+
+  - name: walk-policy-real
+    from: swift:6.3-noble-slim
+    install:
+      apt:
+        packages: [cyclonedds-dev]
+    copy:
+      - from: builder
+        paths: [/app/.build/release/go2-walk-policy-real]
+        dest: /app/go2-walk-policy-real
     entrypoint:
-      exec: [/app/.build/release/go2-walk-policy-real]
+      exec: [/app/go2-walk-policy-real]
