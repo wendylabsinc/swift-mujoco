@@ -1219,6 +1219,17 @@ git commit -m "feat(sim-harness): sweep runner tolerating per-episode failure"
 - Consumes: `Trace` from Task 3.
 - Produces: `Go2WalkPolicySimResult.trace: Trace` — the existing scalar fields stay, so every current caller and test keeps working.
 
+**Amended after Task 8's review, with the human partner's ruling — this supersedes the tick-recording code and the count assertion shown below:**
+
+N control steps produce **N+1** state boundaries, so N ticks cannot pin both ends of an episode. The shipped-then-corrected version sampled `basePosition` after the physics step while every other field came from the top of the loop, which produced three sampling conventions in one trace. Measured consequences: the first per-tick Δx was 2.14× the second while the robot was accelerating from rest, a duplicated `basePosition` appeared at the walk→lie-down handover, `duration` under-reported by one control period on every episode, and trace-vs-scalar disagreed by 1.95 mm (displacement) and 2.35 mm (final height) on lie-down episodes — via the normal end-of-loop return, where no test looked.
+
+The contract is therefore:
+- **Every tick is a coherent whole-robot snapshot at `time = step * controlPeriodSeconds`** — all fields, `basePosition` included, read before the command is applied and before decimation.
+- **One terminal tick is appended at each of the three return sites**, capturing the final state. Its `commanded*` fields repeat the last command actually applied, which is physically true because the PD target is held until superseded.
+- **`ticks.count == maxSteps + 1`** on a budget-exhausted episode. Both endpoints then match the runner's scalars exactly, on all three return paths.
+
+Tasks 9 and 10 read traces produced under this contract.
+
 `Go2WalkPolicySim` gains a `SimHarness` dependency for the `Trace` type. This does not violate the no-MuJoCo rule for `SimHarness` — the dependency points *from* the MuJoCo target *to* the pure one.
 
 - [ ] **Step 1: Add the dependency**
