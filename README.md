@@ -101,17 +101,23 @@ constrains Apple platforms, and Linux is where this actually deploys.
   forward displacement/fall outcome; a human-watchable counterpart to the
   automated `Go2WalkPolicySimRunnerTests` proof that the port walks forward
   ≥1m without falling. Unconditional — no MLX dependency.
-- `go2-walk-calibration` — sweeps walk budgets through `Go2WalkPolicySim`
-  and prints what the robot actually does: distance walked, what the stop
-  maneuver costs, final base height, and the fall rate across the sweep.
-  This is where the numbers in `go2-walk-policy-real`'s `--walk-distance`
-  conversion and the checklist's warnings come from — measured, not
-  derived. Deliberately an executable rather than a test: it asserts
-  nothing, and a full sweep takes ~35s. Use `-c release`.
+- `sim` — runs declared simulation scenarios across a sweep of seeded
+  conditions and reports percentile metrics (distance, fall rate, final
+  base height, peak joint velocity). This is where the numbers in
+  `go2-walk-policy-real`'s `--walk-distance` conversion and the checklist's
+  warnings come from — measured, seeded and reproducible. Every episode is
+  reproducible from its seed, which failed episodes report. Use
+  `-c release`.
 
-      swift run -c release go2-walk-calibration                    # default sweep
-      swift run -c release go2-walk-calibration --walk-only        # walking distance alone
-      swift run -c release go2-walk-calibration --from 50 --to 500 --by 50
+      swift run -c release sim list
+      swift run -c release sim run --scenario walk-then-stop
+      swift run -c release sim run --scenario walk-only
+      swift run -c release sim run --scenario walk-then-stop --seeds 1 --from 108 --to 140 --by 2
+
+  Known gap: `Conditions.yawJitter` is derived but not yet applied —
+  `Go2Simulator.reset` takes base height and joint positions only, so
+  base-orientation jitter waits for the simulator surface added in
+  sub-project 3.
 
 - `go2-walk-policy-real` — runs the same ported policy against a real (or
   loopback) Go2 over DDS, reusing `go2-hardware-bringup`'s soft-start ramp,
