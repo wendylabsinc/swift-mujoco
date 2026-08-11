@@ -32,8 +32,11 @@ import Testing
 /// Unitree's CheckMode replies with an *empty* `data` string when no
 /// motion-control service is active at all -- exactly the robot's state
 /// right after a successful `releaseMode()`. That must surface as a clean
-/// ("", "") result, not an opaque JSON `dataCorrupted` error, so callers'
-/// existing `guard name == "damping"` refusal is what the operator sees.
+/// ("", "") result, not an opaque JSON `dataCorrupted` error.
+///
+/// Callers read this as "already released, no ReleaseMode needed", so it
+/// carries real weight: see `checkModeThrowsRatherThanReportingNoModeForAMalformedReply`
+/// for the reply shape that must NOT be collapsed into it.
 @Test func checkModeReturnsEmptyModeWhenNoModeIsActive() async throws {
     let transport = try await ROS2Transport(
         nodeName: "motion_switcher_empty_test", transport: .ddsMulticast(domainId: 93))
@@ -54,6 +57,40 @@ import Testing
 
     #expect(form == "")
     #expect(name == "")
+    await transport.shutdown()
+}
+
+/// A reply that carries data but isn't the expected `{"name":...,"form":...}`
+/// shape must be an error, not silently reported as ("", "").
+///
+/// The two states are read very differently by callers: ("", "") means "no
+/// motion service is active, the robot is already released, it is safe to
+/// start publishing LowCmd", while a garbled reply means the switcher's
+/// state is simply unknown. Collapsing the second into the first would let
+/// a tool take over the motors believing a release had happened when
+/// nothing of the sort was established.
+@Test func checkModeThrowsRatherThanReportingNoModeForAMalformedReply() async throws {
+    let transport = try await ROS2Transport(
+        nodeName: "motion_switcher_malformed_test", transport: .ddsMulticast(domainId: 102))
+    let client = MotionSwitcherClient(transport: transport)
+
+    let requests = try await transport.subscribe(Request.self, topic: "api/motion_switcher/request")
+    await withTaskGroup(of: Void.self) { group in
+        defer { group.cancelAll() }
+        group.addTask {
+            for await request in requests {
+                let response = Response(
+                    header: ResponseHeader(
+                        identity: request.header.identity, status: ResponseStatus(code: 0)),
+                    data: "<html>not the JSON you were looking for</html>")
+                try? await transport.publish(response, topic: "api/motion_switcher/response")
+            }
+        }
+
+        await #expect(throws: MotionSwitcherClientError.self) {
+            try await client.checkMode()
+        }
+    }
     await transport.shutdown()
 }
 

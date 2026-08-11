@@ -172,41 +172,116 @@ let maxConsecutivePublishFailures = 25
 // Release the robot's onboard motion control (which otherwise still owns
 // the motors even while this tool publishes LowCmd) and bring it up from
 // lying flat, BEFORE any part of the ramp/watchdog loop below ever runs.
-// Refusing to proceed unless the robot is already confirmed in damping
-// mode (rather than assuming an operator did this) is exactly the gap
-// whose absence caused the ~10s vibration incident this tool now exists
-// to prevent -- see docs/superpowers/specs/2026-08-09-go2-release-motion-control-design.md.
+// Refusing to proceed unless the robot is in a state where losing all
+// torque is harmless (rather than assuming an operator arranged that) is
+// exactly the gap whose absence caused the ~10s vibration incident this
+// tool now exists to prevent -- see
+// docs/superpowers/specs/2026-08-09-go2-release-motion-control-design.md.
+//
+// That gate used to be `checkMode() == "damping"`, which could never pass:
+// CheckMode names the loaded motion *service* and answers identically
+// whether it is standing the robot up or limp after L2+B (verified against
+// a real Go2 -- form='0', name='mcf' in both). Posture is read from
+// LowState instead; see Go2WeightBearingCheck and
+// MotionSwitcherClient.checkMode.
 let motionSwitcher = MotionSwitcherClient(transport: transport)
+
+print("[go2-hardware-bringup] waiting for a LowState to check the robot's posture...")
+let postureWaitStart = monotonicSeconds()
+var preReleaseState: LowState?
+while !stopFlag.isSet() {
+    if let state = await latestState.current() {
+        preReleaseState = state
+        break
+    }
+    if monotonicSeconds() - postureWaitStart > connectDeadline {
+        print(
+            "[go2-hardware-bringup] no LowState within \(Int(connectDeadline))s -- nothing has been "
+                + "released and the robot is untouched. Check --domain/--topic-state match the "
+                + "robot's actual configuration, and that go2-observe sees state.")
+        readerTask.cancel()
+        await transport.shutdown()
+        exit(1)
+    }
+    try? await Task.sleep(for: .milliseconds(20))
+}
+guard let preReleaseState else {
+    print("[go2-hardware-bringup] interrupted by Ctrl-C before anything was released.")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(0)
+}
+guard
+    !Go2WeightBearingCheck.isBearingWeight(
+        adapter.observation(from: preReleaseState, stamp: RobotTime(seconds: monotonicSeconds())))
+else {
+    print(
+        "[go2-hardware-bringup] refusing to start: the robot looks like it is standing under its "
+            + "own weight (feet loaded, legs extended). Releasing motion control drops all motor "
+            + "torque immediately, so it would collapse from standing height. Put it in damping "
+            + "mode (L2+B on the physical remote) so it settles to the ground, or hang it on a "
+            + "stand with all four feet clear, then re-run.")
+    readerTask.cancel()
+    await transport.shutdown()
+    exit(2)
+}
+
 print("[go2-hardware-bringup] checking robot's current motion-control mode...")
 let form: String
 let modeName: String
 do {
     (form, modeName) = try await motionSwitcher.checkMode()
 } catch {
-    print("[go2-hardware-bringup] damping-mode check failed: \(error)")
+    print("[go2-hardware-bringup] motion-control mode check failed: \(error)")
     readerTask.cancel()
     await transport.shutdown()
     exit(1)
 }
-guard modeName == "damping" else {
+if modeName.isEmpty {
+    // Already released -- e.g. a previous run of this tool was Ctrl-C'd
+    // after its own release. Calling ReleaseMode again would be a second
+    // release against a switcher that has nothing to release.
+    print("[go2-hardware-bringup] no motion-control service active -- already released.")
+} else {
     print(
-        "[go2-hardware-bringup] refusing to start: robot is not in damping mode "
-            + "(currently: form='\(form)', name='\(modeName)'). Put the robot in damping mode "
-            + "(L2+B on the physical remote) before running this tool.")
-    readerTask.cancel()
-    await transport.shutdown()
-    exit(2)
-}
-print("[go2-hardware-bringup] confirmed damping mode -- releasing motion control...")
-do {
-    try await motionSwitcher.releaseMode()
-} catch {
-    print(
-        "[go2-hardware-bringup] release RPC failed -- robot's onboard motion control state is "
-            + "now unknown; it may be released and uncommanded: \(error)")
-    readerTask.cancel()
-    await transport.shutdown()
-    exit(1)
+        "[go2-hardware-bringup] motion-control service '\(modeName)' (form '\(form)') is active "
+            + "-- releasing...")
+    do {
+        try await motionSwitcher.releaseMode()
+    } catch {
+        print(
+            "[go2-hardware-bringup] release RPC failed -- robot's onboard motion control state is "
+                + "now unknown; it may be released and uncommanded: \(error)")
+        readerTask.cancel()
+        await transport.shutdown()
+        exit(1)
+    }
+
+    // A code==0 reply says the switcher accepted the request, not that the
+    // service is gone. Confirm it actually went inactive before publishing
+    // LowCmd, the same way go2_stand_example.cpp re-queries rather than
+    // trusting the reply. Deliberately no automatic second release on
+    // failure: ReleaseMode is "not known to be safely re-entrant" (see
+    // MotionSwitcherClient.retryInterval), so an unverified state is
+    // reported to the operator rather than papered over with another RPC.
+    let releaseVerifyDeadline = monotonicSeconds() + 10.0
+    var releasedModeName = modeName
+    while monotonicSeconds() < releaseVerifyDeadline {
+        try? await Task.sleep(for: .milliseconds(500))
+        guard let mode = try? await motionSwitcher.checkMode() else { continue }
+        releasedModeName = mode.name
+        if releasedModeName.isEmpty { break }
+    }
+    guard releasedModeName.isEmpty else {
+        print(
+            "[go2-hardware-bringup] release was accepted but motion_switcher still reports "
+                + "'\(releasedModeName)' active after 10s -- the robot's onboard controller may "
+                + "still own the motors, so this tool will not publish LowCmd on top of it.")
+        readerTask.cancel()
+        await transport.shutdown()
+        exit(1)
+    }
+    print("[go2-hardware-bringup] motion control released.")
 }
 
 print("[go2-hardware-bringup] waiting for the robot's first LowState to read its actual starting pose...")

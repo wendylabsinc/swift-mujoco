@@ -158,26 +158,43 @@ public actor MotionSwitcherClient {
         self.transport = transport
     }
 
-    /// Queries the currently active mode. Returns (form, name) -- e.g.
-    /// ("sport", "damping") or ("sport", "normal").
+    /// Queries the currently loaded motion-control service. Returns
+    /// (form, name) -- e.g. ("0", "mcf") or ("sport", "normal").
     ///
-    /// When no motion-control service is active at all -- exactly the state
-    /// the robot is in right after a successful `releaseMode()`, and so a
-    /// realistic state to run this tool against ("run it, Ctrl-C after the
-    /// release, run it again") -- Unitree's CheckMode replies with an
-    /// *empty* `data` string rather than a `{"name":...,"form":...}`
-    /// object. Decoding that as the expected shape throws an opaque
-    /// `dataCorrupted` JSON error, so "no mode active" is instead reported
-    /// as `("", "")`. That flows straight into callers' existing
-    /// `guard name == "damping"` check, which then refuses with a clear
-    /// "robot is not in damping mode (currently: form='', name='')"
-    /// instead of surfacing a JSON decode failure.
+    /// **This does not report whether the robot is limp.** The name is the
+    /// motion *service* that is loaded, and it reads identically whether
+    /// that service is actively standing the robot up or has been put into
+    /// damping mode with `L2+B` (confirmed against a real Go2: `form='0',
+    /// name='mcf'` in both states). Unitree's own `go2_stand_example.cpp`
+    /// treats it the same way -- it never compares the name against a
+    /// string, only `motionName.empty()` -- so callers must read any
+    /// non-empty name as "a service is active and needs releasing", never
+    /// as a posture. Posture comes from `LowState`; see
+    /// `Go2WeightBearingCheck`.
+    ///
+    /// `("", "")` means *no motion-control service is active at all* --
+    /// exactly the robot's state right after a successful `releaseMode()`,
+    /// and so a realistic state to run these tools against ("run it, Ctrl-C
+    /// after the release, run it again"). Unitree signals it with an empty
+    /// `data` string rather than a `{"name":...,"form":...}` object.
+    ///
+    /// A reply that carries data but doesn't decode is a *different*
+    /// condition and throws. Callers treat `("", "")` as "already released,
+    /// safe to take over the motors", so silently collapsing an
+    /// unintelligible reply into it would let a tool start publishing
+    /// `LowCmd` believing a release had been established when nothing of
+    /// the sort had.
     public func checkMode() async throws -> (form: String, name: String) {
         let response = try await call(apiId: MotionSwitcherApiId.checkMode, parameter: "")
+        guard !response.data.isEmpty else { return (form: "", name: "") }
+
         struct ModeName: Decodable { let name: String; let form: String }
         guard let decoded = try? JSONDecoder().decode(ModeName.self, from: Data(response.data.utf8))
         else {
-            return (form: "", name: "")
+            throw MotionSwitcherClientError(
+                description: "motion_switcher CheckMode replied with data that is neither empty "
+                    + "(no active service) nor a {\"name\":...,\"form\":...} object, so the robot's "
+                    + "motion-control state is unknown: '\(response.data)'")
         }
         return (form: decoded.form, name: decoded.name)
     }

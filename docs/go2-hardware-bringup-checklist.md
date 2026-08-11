@@ -6,36 +6,43 @@ one succeeded — do not skip ahead.
 ## 0. Put the robot in damping mode
 
 - [ ] Press L2+B on the physical remote. The robot should go limp and
-      settle to the ground. This tool will refuse to start (and will not
-      touch the robot) if it isn't already in damping mode when it checks
-      -- it does not assume this was done.
+      settle to the ground.
 
-> **MUST BE VERIFIED LIVE, BEFORE ANY MOTION — first live session only.**
-> Two things about the `motion_switcher` RPC path cannot be verified from
-> this repository at all; they can only be established against the real
-> robot. **On the very first live session, run the pre-flight check ALONE**
-> — connect and let the tool perform its damping-mode `checkMode()` and
-> nothing else (it already refuses to proceed when the mode isn't
-> `damping`, so starting with the robot *not* in damping mode gives you a
-> release-free, motion-free run) — and confirm it prints a **real mode
-> name**, not merely that it fails to crash. If `checkMode()` reports an
-> empty mode (`form='', name=''`) or times out, STOP: one of the two
-> unknowns below is the likely cause, and no motion should be attempted
-> until it's resolved.
+Why this matters: releasing the robot's onboard motion control drops all
+motor torque instantly. Doing that while the robot is standing means it
+collapses from standing height. L2+B gets it safely to the floor first, so
+the release costs it nothing.
+
+> **What the tool actually checks.** It does *not* check for "damping
+> mode" — the robot does not report that. `motion_switcher`'s `CheckMode`
+> names the motion *service* that is loaded (on this robot, `mcf`) and
+> answers identically whether that service is standing the robot up or
+> sitting limp after L2+B. Verified live 2026-08-10: `form='0',
+> name='mcf'` both before and after pressing L2+B. Unitree's own
+> `go2_stand_example.cpp` treats it the same way — it only checks whether
+> the name is empty, never what it says.
 >
-> 1. **DDS QoS mismatch.** This codebase uses best-effort QoS for
->    everything, including the `api/motion_switcher/request` and
->    `.../response` topics. It is not known from here whether Unitree's own
->    `motion_switcher` service publishes/subscribes those topics as
->    *reliable*. If the robot's side is reliable, the endpoints may never
->    match at all and the RPC will simply time out.
-> 2. **Empty `typeHash` on the new wire types.** The `Request`/`Response`/
->    header types added for this RPC (see
->    `Sources/RobotKitGo2/Generated/UnitreeApi/*.swift`) carry an empty
->    `typeHash`. Whether that prevents endpoint discovery from matching on
->    the robot's real `rmw_cyclonedds_cpp` stack is unverified. The same
->    pre-flight-only run smokes this out: a successful `checkMode()` proves
->    both directions of the request/response path actually matched.
+> Instead, the tool reads the robot's **posture** from `LowState` and
+> refuses if it looks like it is standing under its own weight (feet
+> loaded *and* legs extended — see `Go2WeightBearingCheck`). It then
+> releases whatever service is active and confirms `CheckMode` goes empty
+> before publishing anything.
+>
+> This is a backstop against the obviously dangerous case, not proof that
+> releasing is safe. It cannot see the floor, the room, or you. Steps 1–4
+> below are still the real controls.
+
+> **Both first-session `motion_switcher` unknowns are now resolved**
+> (verified live 2026-08-10, motion-free). Kept here because they'd
+> otherwise get re-derived:
+>
+> 1. **DDS QoS mismatch** — best-effort against the robot's
+>    `api/motion_switcher/request`/`.../response` topics matches fine.
+> 2. **Empty `typeHash` on the new wire types** — does not prevent
+>    endpoint discovery on the robot's real `rmw_cyclonedds_cpp` stack.
+>
+> A `CheckMode` that returns a real mode name proves both directions of
+> the request/response path matched, and it did.
 
 ## 1. Physical check
 
