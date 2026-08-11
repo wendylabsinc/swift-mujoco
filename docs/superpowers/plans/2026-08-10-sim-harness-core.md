@@ -327,8 +327,12 @@ git commit -m "feat(sim-harness): Conditions with pure seed derivation"
 **Interfaces:**
 - Consumes: `Conditions` from Task 2.
 - Produces:
-  - `struct Trace.Tick: Sendable { var time: Double; var jointPositions: [Double]; var jointVelocities: [Double]; var commandedPositions: [Double]; var commandedKp: Double; var commandedKd: Double; var basePosition: SIMD3<Double>; var projectedGravity: SIMD3<Double>; var footContacts: [Bool] }`
+  - `struct Trace.Tick: Sendable { var time: Double; var jointPositions: [Double]; var jointVelocities: [Double]; var commandedPositions: [Double]; var commandedKp: Double; var commandedKd: Double; var basePosition: SIMD3<Double>; var projectedGravity: SIMD3<Double>; var orientation: SIMD4<Double>; var angularVelocity: SIMD3<Double>; var footContacts: [Bool] }`
   - `struct Trace: Sendable { var ticks: [Tick]; var conditions: Conditions; var terminatedEarly: Bool; var duration: Double; var startBasePosition: SIMD3<Double>?; var endBasePosition: SIMD3<Double>? }`
+
+**Amended after Task 3's review, with the human partner's ruling — these supersede the code shown further down in this task:**
+- `duration` is **elapsed** time, `last.time - first.time`, not the last tick's absolute time. Absolute end time silently misreports whenever a tick stream starts at a non-zero time.
+- `Tick` carries `orientation: SIMD4<Double>` (quaternion, w/x/y/z, matching `unitree_go/IMUState.quaternion`) and `angularVelocity: SIMD3<Double>`, positioned between `projectedGravity` and `footContacts`. Without them `projectedGravity` is yaw-invariant, so no later metric could recover heading — defeating the point of trace-first. Every `Trace.Tick(...)` construction in Tasks 4, 7 and 8 includes both.
 
 Note: `SIMD3<Double>` rather than a tuple, because tuples are not `Equatable`/`Sendable`-friendly and metrics need to compare and store these.
 
@@ -349,6 +353,8 @@ private func tick(time: Double, x: Double, z: Double) -> Trace.Tick {
         commandedKp: 20, commandedKd: 0.5,
         basePosition: SIMD3(x, 0, z),
         projectedGravity: SIMD3(0, 0, -1),
+        orientation: SIMD4(1, 0, 0, 0),
+        angularVelocity: SIMD3(0, 0, 0),
         footContacts: [true, true, true, true])
 }
 
@@ -494,6 +500,8 @@ private func trace(
             commandedKp: 20, commandedKd: 0.5,
             basePosition: SIMD3(position.x, 0, position.z),
             projectedGravity: SIMD3(0, 0, -1),
+            orientation: SIMD4(1, 0, 0, 0),
+            angularVelocity: SIMD3(0, 0, 0),
             footContacts: [true, true, true, true])
     }
     return Trace(
@@ -1101,6 +1109,8 @@ private struct FixedDistanceScenario: SimScenario {
                 commandedKp: 20, commandedKd: 0.5,
                 basePosition: SIMD3(x, 0, 0.3),
                 projectedGravity: SIMD3(0, 0, -1),
+                orientation: SIMD4(1, 0, 0, 0),
+                angularVelocity: SIMD3(0, 0, 0),
                 footContacts: [true, true, true, true])
         }
         return Trace(
@@ -1294,6 +1304,12 @@ Immediately after `simulator.applyLowCmd(...)` in **both** the lie-down branch a
                             simulator.baseHorizontalPosition.x,
                             simulator.baseHorizontalPosition.y, simulator.baseHeight),
                         projectedGravity: SIMD3(gravity.0, gravity.1, gravity.2),
+                        orientation: SIMD4(
+                            Double(state.imuState.quaternion[0]), Double(state.imuState.quaternion[1]),
+                            Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])),
+                        angularVelocity: SIMD3(
+                            Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
+                            Double(state.imuState.gyroscope[2])),
                         footContacts: (0..<4).map { state.footForce[$0] > 1 }))
 ```
 
@@ -1312,6 +1328,12 @@ In the policy branch, after `simulator.step()` loop:
                         simulator.baseHorizontalPosition.x,
                         simulator.baseHorizontalPosition.y, simulator.baseHeight),
                     projectedGravity: SIMD3(gravity.0, gravity.1, gravity.2),
+                    orientation: SIMD4(
+                        Double(state.imuState.quaternion[0]), Double(state.imuState.quaternion[1]),
+                        Double(state.imuState.quaternion[2]), Double(state.imuState.quaternion[3])),
+                    angularVelocity: SIMD3(
+                        Double(state.imuState.gyroscope[0]), Double(state.imuState.gyroscope[1]),
+                        Double(state.imuState.gyroscope[2])),
                     footContacts: (0..<4).map { state.footForce[$0] > 1 }))
 ```
 
