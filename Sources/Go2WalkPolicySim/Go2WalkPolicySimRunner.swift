@@ -70,7 +70,10 @@ public final class Go2WalkPolicySimRunner {
     ///     `go2-walk-policy-real` does with `--walk-distance`/
     ///     `--walk-seconds`, so the fold can be exercised in sim before it
     ///     ever runs on hardware.
-    public func runEpisode(maxSteps: Int, walkSteps: Int? = nil) -> Go2WalkPolicySimResult {
+    public func runEpisode(
+        maxSteps: Int, walkSteps: Int? = nil,
+        conditions: Conditions = Conditions.derive(seed: 0, axes: [:], bounds: .none)
+    ) -> Go2WalkPolicySimResult {
         // Go2Simulator.reset(jointPositions:) takes unitreeOrder (it indexes
         // qposAddressForJoint, itself built in unitreeOrder — see
         // Go2Simulator.swift:52-72); the ported policy's default pose is in
@@ -84,7 +87,18 @@ public final class Go2WalkPolicySimRunner {
         // RobotKitTraining dependency just for one constant, since the
         // joint pose here is deliberately this policy's own stance, not
         // Go2TrainingEnv.defaultPose.
-        simulator.reset(baseHeight: 0.32, jointPositions: startPoseUnitree)
+        //
+        // conditions.yawJitter is deliberately NOT applied here:
+        // Go2Simulator.reset takes only base height and joint positions, and
+        // adding base-orientation reset is new simulator surface belonging
+        // to a later sub-project. Leave it unread rather than silently
+        // pretend it was honored.
+        var generator = SeededGenerator(seed: conditions.seed)
+        let jitteredPose = startPoseUnitree.map {
+            $0 + generator.symmetricJitter(magnitude: abs(conditions.jointPoseJitter))
+        }
+        simulator.reset(
+            baseHeight: 0.32 + conditions.baseHeightJitter, jointPositions: jitteredPose)
 
         var history = Go2WalkPolicyObservationHistory()
         var lastClipped = [Float](repeating: 0, count: 12)
@@ -93,10 +107,7 @@ public final class Go2WalkPolicySimRunner {
 
         var ticks: [Trace.Tick] = []
         func trace(terminatedEarly: Bool) -> Trace {
-            Trace(
-                ticks: ticks,
-                conditions: Conditions.derive(seed: 0, axes: [:], bounds: .none),
-                terminatedEarly: terminatedEarly)
+            Trace(ticks: ticks, conditions: conditions, terminatedEarly: terminatedEarly)
         }
 
         // Tracks the PD target most recently sent to the simulator, so the
