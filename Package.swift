@@ -129,6 +129,8 @@ var targets: [Target] = [
         name: "Go2WalkPolicySim",
         dependencies: ["Go2WalkPolicy", "RobotKit", "RobotKitGo2", "RobotKitSim", "MuJoCo"]),
     .testTarget(name: "Go2WalkPolicySimTests", dependencies: ["Go2WalkPolicySim"]),
+    .target(name: "SimHarness"),
+    .testTarget(name: "SimHarnessTests", dependencies: ["SimHarness"]),
     .executableTarget(
         name: "Go2WalkPolicyDemo", dependencies: ["Go2WalkPolicySim"], path: "Sources/go2-walk-policy-demo"),
     .executableTarget(
