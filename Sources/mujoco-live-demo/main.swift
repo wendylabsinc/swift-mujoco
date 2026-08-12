@@ -9,7 +9,7 @@ import WorldSimServerCore
 import Hummingbird
 
 let env = ProcessInfo.processInfo.environment
-let port = env["PORT"].flatMap(Int.init) ?? 8788
+let port = env["PORT"].flatMap(Int.init) ?? 8789
 let root = WorldSim.directory()
 
 let app = Application(router: makeRouter(root: root),

@@ -9,3 +9,4 @@
 go2-policy-checkpoint.json
 # go2-demo's fetched Menagerie Go2 model (see README's Sim-to-real demo section).
 .cache/
+MUJOCO_LOG.TXT
