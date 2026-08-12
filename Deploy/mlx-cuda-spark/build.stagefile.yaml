@@ -3,7 +3,7 @@
 # Builds and deploys `mlx-cuda-smoke` (an MLX matmul on the GPU) to the DGX
 # Spark. Run it with an explicit prefix, from the repository root:
 #
-#   wendy run --yes --detach --device spark-edeb.local --prefix Deploy/mlx-cuda-spark
+#   wendy run --yes --detach --device spark-3011.local --prefix Deploy/mlx-cuda-spark
 #
 # The `--prefix` is not cosmetic. The wendy CLI detects a Stagefile only at the
 # literal filename `build.stagefile.yaml`, one per project directory, and a

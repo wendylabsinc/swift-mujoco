@@ -22,3 +22,7 @@ Dockerfile.generated.dockerignore
 # were committed would be rewritten by the other. Pinning that actually holds is
 # the `exact:` version in its manifest, not this file.
 Deploy/mlx-cuda-spark/Package.resolved
+# Build output staged for Dockerfile.prebuilt: the mlx-cuda-smoke binary and a
+# copy of the Swift Linux runtime (hundreds of MB). Regenerate it with the
+# command in that Dockerfile's header.
+Deploy/mlx-cuda-spark/prebuilt/

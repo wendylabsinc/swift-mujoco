@@ -1,0 +1,61 @@
+# Deploy/mlx-cuda-spark/Dockerfile.prebuilt
+#
+# A WORKAROUND, not the intended build path. `build.stagefile.yaml` next to this
+# file is the real one and is what should be used once mlx-swift's `encuda`
+# deadlock is fixed. This exists only because that deadlock reproduces inside the
+# BuildKit sandbox (twice, on different children) and does not reproduce under a
+# plain `docker run` — so the Swift build is done outside BuildKit and only the
+# resulting binary is packaged here. See docs/mlx-cuda-spark-spike.md §4.4.
+#
+# Using it does not disturb the Stagefile: a detected `build.stagefile.yaml`
+# normally outranks a Dockerfile in the same directory, but an explicitly
+# requested --dockerfile wins, because the CLI returns early on it and never
+# consults the Stagefile.
+#
+# Produce ./prebuilt first (it is gitignored — multi-hundred-MB build output):
+#
+#   docker run --rm --platform linux/arm64 \
+#     -v /tmp/mlx-swift-linux:/workspace/mlx-swift \
+#     -v "$PWD":/workspace/smoke:ro -v "$PWD/prebuilt":/out \
+#     mlx-cuda-probe:arm64 bash -lc '
+#       set -e
+#       mkdir -p /build && cp -r /workspace/smoke/Package.swift /workspace/smoke/Sources /build/
+#       cd /build
+#       export MLX_SWIFT_PATH=/workspace/mlx-swift SPM_CUDA=1
+#       swift build -c release --product mlx-cuda-smoke --jobs 2
+#       cp -a "$(swift build -c release --show-bin-path)/mlx-cuda-smoke" /out/
+#       cp -a /opt/swift/usr/lib/swift/linux /out/swift-linux-runtime'
+#
+# Then:
+#
+#   wendy run --yes --detach --device spark-3011.local \
+#     --prefix Deploy/mlx-cuda-spark --dockerfile Dockerfile.prebuilt
+#
+# The runtime image, not the devel one: it carries libcudart, libcublas,
+# libcublasLt, libnvrtc and libcudnn — everything mlx-swift's linkerSettings ask
+# for except libcuda, which deliberately comes from the host driver, injected by
+# the NVIDIA container runtime that the `gpu` entitlement in wendy.json arranges.
+FROM nvidia/cuda:13.2.1-cudnn-runtime-ubuntu24.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libcurl4t64 \
+      libgfortran5 \
+      libicu74 \
+      liblapack3 \
+      libopenblas0 \
+      libstdc++6 \
+      libxml2 \
+ && rm -rf /var/lib/apt/lists/*
+
+# The Swift runtime, carried over from the build container: the binary is built
+# against the dynamic stdlib, and there is no static-stdlib option here.
+COPY prebuilt/swift-linux-runtime /usr/lib/swift/linux
+ENV LD_LIBRARY_PATH="/usr/lib/swift/linux:/usr/local/cuda/lib64"
+
+WORKDIR /app
+COPY prebuilt/mlx-cuda-smoke /app/mlx-cuda-smoke
+
+# CUDA needs the device nodes the NVIDIA container runtime injects, which a
+# non-root default user cannot open.
+USER root
+ENTRYPOINT ["/app/mlx-cuda-smoke"]

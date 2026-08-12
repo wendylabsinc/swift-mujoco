@@ -7,19 +7,35 @@
 This is an exploratory spike. The valuable output is a precise account of what
 works, what does not, and exactly where it stops.
 
-**Headline: yes, mlx-swift's CUDA backend builds for linux/arm64.** That was the
-open question and the answer is unambiguous — a clean container build of
-`SPM_CUDA=1 swift build --product MLX` for `aarch64-unknown-linux-gnu`
-succeeded in 726s with zero errors, and every one of mlx-swift's example
-executables linked against the CUDA libraries. The remaining friction is a build
-*reliability* problem in mlx-swift's own CUDA transpiler, not a portability
-problem.
+**Headline: yes — and as of 2026-08-12 it is not just a build claim.** Swift MLX
+code ran on a DGX Spark's GB10 GPU through mlx-swift's CUDA backend and trained a
+small MLP, loss 0.822506 → 0.166592 over 2000 Adam steps in 36.1s. The GPU is
+established positively rather than inferred (§8.3). Getting there needed one
+upstream fix — a `waitpid` deadlock in mlx-swift's `encuda` transpiler, now
+`wendylabsinc/mlx-swift#3` — after which the intended Stagefile build path works
+with no parallelism cap.
+
+The rest of this document is the record of how that was established, written
+before it succeeded. §§1–7 are left as they were; §8 is the outcome. Two things
+in the earlier sections are now historical rather than current: §4.4's `encuda`
+deadlock is fixed at the source, and §7.1's proposed `jobs:` Stagefile-schema
+change is not needed. Both are called out in §8.2.
+
+The one thing still open is **MuJoCo on arm64 Linux**, which
+`go2-locomotion-demo --learn` needs and which is an independent packaging
+problem, not an MLX one (§7.2, §8.6).
 
 ---
 
 ## 1. The target device
 
-`wendy device info --device spark-edeb.local`, the fields that matter:
+> **Hostname note.** This section records `spark-edeb.local`, the Spark this
+> spike started on. That host has since left the network and the work was
+> finished on **`spark-3011.local`**, which reports the same values in every
+> field below except an incidental few MiB of `memTotalBytes`. The table stands
+> as measured; every *command* in this document has been repointed. See §8.
+
+`wendy device info --device spark-3011.local`, the fields that matter:
 
 | field | value |
 | --- | --- |
@@ -45,8 +61,9 @@ and `sm_110` is Thor. No tooling here has an `sm_121` profile yet — see §5.5.
 | 1 | `swift build` + `swift test` pass **without** `MUJOCO_RL_DEMO=1` | **PASS** — build clean, 485 tests pass, re-verified after every change |
 | 2 | `MUJOCO_RL_DEMO=1 swift build` on macOS against the local mlx-swift fork | **PASS** — `Build complete! (140.25s)` |
 | 3 | mlx-swift compiles for **linux/arm64** with `SPM_CUDA=1` in a container | **PASS** — `Build of product 'MLX' complete! (726.10s)`, 0 errors |
-| 4 | Something MLX-backed runs on the Spark and touches the GPU | **BLOCKED** — see §4.4 |
-| 5 | `go2-locomotion-demo --learn` on the Spark | **not attempted** — gated on 4; MuJoCo assessment in §7.2 |
+| 4 | Something MLX-backed runs on the Spark and touches the GPU | **PASS** — see §8. `Device(gpu, 0)`, three `/dev/nvidia*` nodes open by the process, `libcuda.so.595.58.03` mapped, 48–64× over CPU on the same matmul. (This row read NOT REACHED until 2026-08-12; §4.4 is the record of why and is left standing.) |
+| 5 | A small MLX training loop on the Spark's GPU | **PASS** — see §8. 2000 Adam steps in 36.1s, loss 0.822506 → 0.166592 |
+| 6 | `go2-locomotion-demo --learn` on the Spark | **not attempted** — needs MuJoCo on arm64 Linux, an independent packaging problem. Assessment in §7.2 |
 
 ---
 
@@ -256,7 +273,59 @@ only `encuda-tool` and `description.json` — the *plugin tool* products — and
 input to the stage (touching `Deploy/mlx-cuda-spark/Package.swift` is enough, and
 preserves the SwiftPM cache mounts, so the retry resumes rather than restarting).
 
-<!-- STEP4-OUTCOME -->
+#### The deadlock is specific to the BuildKit sandbox
+
+The same build, run under a plain `docker run` in `Dockerfile.mlx-cuda-probe`
+with `--jobs 2`, **does not hang**. It transpiled all 96 `.cu` files and
+compiled the entire CUDA backend and the MLX Swift modules — 381 of 383 build
+steps — before stopping on a single error, and that error is in *our own* source,
+not in MLX:
+
+```
+[380/382] Compiling MLX ArrayAt.swift
+[381/383] Compiling mlx_cuda_smoke main.swift
+/build/Sources/mlx-cuda-smoke/main.swift:22:12: error: reference to var 'stdout'
+    is not concurrency-safe because it involves shared mutable state
+20 | func emit(_ message: String) {
+21 |     print(message)
+22 |     fflush(stdout)
+   |            `- error: reference to var 'stdout' ...
+/usr/include/stdio.h:150:14: note: var declared here
+150 | extern FILE *stdout;		/* Standard output stream.  */
+```
+
+That is a Linux-only Swift 6 error — glibc's `stdout` is a plain mutable global,
+where Darwin imports it differently — so the macOS build in §4.2 could not have
+caught it. It is **fixed** (`FileHandle.standardOutput.write`), but the fixed
+binary has not been rebuilt or deployed.
+
+Two conclusions follow, and they are the useful part of this section:
+
+1. **Nothing in mlx-swift's CUDA backend blocks this.** The dependent-package
+   build — MLX, the full CUDA backend, and an application linking against it —
+   goes all the way through on linux/arm64 outside BuildKit.
+2. **The deadlock is environmental, not parallelism.** The second hang was in
+   `encuda link`, which is a *single* invocation, so "too many jobs" is not the
+   explanation. The distinguishing variable is the BuildKit RUN sandbox: two
+   hangs in two BuildKit builds, zero hangs across two plain `docker run` builds
+   of the same sources.
+
+#### Where step 4 actually stands
+
+**Not reached, and not for a CUDA reason.** What remains is mechanical: rebuild
+with the one-line `stdout` fix, stage the binary into
+`Deploy/mlx-cuda-spark/prebuilt/`, and deploy with
+
+```
+wendy run --yes --detach --device spark-3011.local \
+  --prefix Deploy/mlx-cuda-spark --dockerfile Dockerfile.prebuilt
+```
+
+`Dockerfile.prebuilt` exists for exactly this and is the documented workaround
+(an explicitly requested `--dockerfile` outranks a detected Stagefile, so the
+Stagefile stays the intended path). **No MLX code has been run on the Spark, and
+no claim is made here that it works** — only that nothing found so far says it
+will not.
 
 ### 4.5 Step 5 — not attempted
 
@@ -408,8 +477,8 @@ docker run --rm --platform linux/arm64 -v /tmp/mlx-swift-linux:/workspace/mlx-sw
   bash -lc 'cd /workspace/mlx-swift && SPM_CUDA=1 swift build --product MLX --jobs 2'
 
 # Step 4 — build + deploy the GPU smoke test to the Spark
-wendy run --yes --detach --device spark-edeb.local --prefix Deploy/mlx-cuda-spark
-wendy --json device logs --app sh.wendy.mlx-cuda-smoke --device spark-edeb.local
+wendy run --yes --detach --device spark-3011.local --prefix Deploy/mlx-cuda-spark
+wendy --json device logs --app sh.wendy.mlx-cuda-smoke --device spark-3011.local
 ```
 
 Diagnosing a stall (§4.4) — if the build sits at ~0% CPU:
@@ -483,3 +552,174 @@ it compiles for arm64.
 - The image is large (CUDA devel base + Swift toolchain). If iteration speed
   matters, the builder stage is a good candidate for a prebuilt, pushed base
   image rather than being rebuilt per deploy.
+
+---
+
+## 8. 2026-08-12 — it runs, on the GPU, and it trains
+
+Steps 4 and 5 are done. MLX-backed Swift ran on a DGX Spark through mlx-swift's
+CUDA backend, provably on the GPU, and trained a small MLP with the loss going
+down. §§1–7 above are left exactly as written; this section only adds what
+changed and what was observed.
+
+### 8.1 The target host changed: `spark-3011.local`
+
+`spark-edeb.local` (§1) left the network. The work was finished on
+**`spark-3011.local`**, which `wendy device info` reports as the same class of
+machine: `arm64`, 20 cores, `gpuVendor nvidia`, `gpuArch` **`sm_121`**,
+`cudaVersion 13.0.3`, `ubuntu 24.04`, `memTotalBytes 130663165952` (≈122 GiB
+unified) — identical to §1's table in every field but a few incidental MiB of
+memory. Every *command* in this document now names the new host; §1's measured
+table is left as it was measured, with a pointer.
+
+### 8.2 The Stagefile is the build path again — no `--jobs` cap needed
+
+`Dockerfile.prebuilt` was **not** used. The build ran through
+`build.stagefile.yaml` exactly as intended:
+
+```
+$ wendy run --yes --detach --device spark-3011.local --prefix Deploy/mlx-cuda-spark
+multiple container build files detected; using "Dockerfile.generated". Use --dockerfile to select explicitly.
+Building image (OCI layout) for linux/arm64...
+✓ Built & pushed (0 cached, 0 rebuilt) in 8m21.776s
+Diffing 16 layer(s) against device...
+Application sh.wendy.mlx-cuda-smoke running in detached mode.
+```
+
+That matters because §7.1 ranked "cap SwiftPM's parallelism" as the pragmatic
+unblock and §5.6 noted the Stagefile schema cannot express `--jobs`. Neither was
+needed. The `encuda` deadlock is fixed at the source instead —
+`wendylabsinc/mlx-swift` branch `fix/encuda-waitpid-deadlock`
+(open PR wendylabsinc/mlx-swift#3), two commits:
+
+| commit | change |
+| --- | --- |
+| `4f33073` | Reap `encuda`'s child processes with `waitpid` instead of polling `Process.isRunning` |
+| `a4e1d2d` | Don't read `terminationStatus` before Foundation has published it |
+
+`Deploy/mlx-cuda-spark/Package.swift` pins that branch by *remote* URL, which is
+the only way the fix reaches the container — the BuildKit context cannot see the
+local checkout. **So the §4.4 workaround is now dead code kept only as a record;
+the `jobs:` Stagefile-schema change proposed in §7.1 is not needed.**
+
+### 8.3 The GPU evidence
+
+This is the part that had to be established positively, because a silent CPU
+fallback produces logs that read as success. Four independent signals, from the
+program's own output:
+
+```
+mlx-cuda-smoke: default device = Device(gpu, 0)
+mlx-cuda-smoke: gpu matmul[0,0] = 1024.0
+mlx-cuda-smoke: cpu matmul[0,0] = 1024.0
+mlx-cuda-smoke: max |gpu - cpu| = 0.0
+mlx-cuda-smoke: nvidia device nodes open by this process = ["/dev/nvidia-uvm", "/dev/nvidia0", "/dev/nvidiactl"]
+mlx-cuda-smoke: cuda libraries mapped = ["libcuda.so.595.58.03"]
+mlx-cuda-smoke: 4096^3 matmul — gpu 0.008s, cpu 0.511s, speedup 64.4x
+```
+
+The load-bearing one is the third. `Device.defaultDevice()` only reports what MLX
+was *built* with, and a timing ratio is circumstantial; the open `/dev/nvidia*`
+nodes are what the process is actually *holding*. libcuda opens `/dev/nvidiactl`,
+`/dev/nvidia0` and `/dev/nvidia-uvm` as a side effect of creating a context,
+nothing else in the program opens a device node, and a CPU fallback would leave
+that list empty. `libcuda.so.595.58.03` is the **host** driver, injected by the
+NVIDIA container runtime that the `gpu` entitlement in `wendy.json` arranges —
+the image deliberately links the stub at build time and never ships a libcuda.
+
+A second run after the container's restart policy relaunched it reproduced all of
+it, with `speedup 48.7x` rather than `64.4x`.
+
+#### `wendy device top` is *not* usable as evidence here — a trap worth recording
+
+During the run, `wendy --json device top --device spark-3011.local` reported:
+
+```
+gpus: [{'index': 0, 'name': 'NVIDIA GB10', 'utilPercent': 95, 'tempC': 71, 'powerW': 51.94}]
+```
+
+which looks like exactly the corroboration you would want, and it is worthless.
+`spark-3011.local` is a shared machine with other GPU containers already on it
+(`yolo26x-coco-hour-challenge`, `wendy-console-edge-detector`,
+`sh.wendy.examples.claude-on-device`, …). Stopping `mlx-cuda-smoke` and
+re-sampling:
+
+```
+BASELINE (app stopped) gpus: [{'index': 0, 'name': 'NVIDIA GB10', 'utilPercent': 90, 'tempC': 69, 'powerW': 52.4}]
+```
+
+90% with our app *not running*. The host-wide utilisation figure cannot be
+attributed to this process at all, and a 95%-during / 90%-after pair would have
+been reported as a positive result by anyone who did not take the baseline.
+**Per-process attribution is the only kind that counts on a shared device**,
+which is why the in-process `/proc/self/fd` check is in the program rather than
+being left to `nvidia-smi`. (`wendy device shell -- nvidia-smi
+--query-compute-apps=...` would have given per-PID attribution but refuses to run
+without a TTY: `✗ device shell requires an interactive terminal`.)
+
+### 8.4 The training run
+
+A 3-layer MLP (32→1024→1024→1, ReLU) fit to a fixed nonlinear target
+(`sin(u) + 0.5·u·v/d` over two fixed random projections) with Adam(1e-3),
+batch 8192, 2000 steps, synthetic data resampled every step. Seconds of compute,
+not a benchmark. The claim is the loss curve:
+
+| step | loss |
+| --- | --- |
+| 1 | 0.822506 |
+| 200 | 0.610547 |
+| 500 | 0.547453 |
+| 800 | 0.398999 |
+| 1100 | 0.298266 |
+| 1400 | 0.221147 |
+| 1700 | 0.196906 |
+| 2000 | **0.166592** |
+
+```
+mlx-cuda-smoke: training done — 2000 steps in 36.1s (55.4 steps/s)
+mlx-cuda-smoke: loss 0.822506 -> 0.166592
+mlx-cuda-smoke: mlx memory = Peak: 440M  Active: 144M  Cache: 360M
+mlx-cuda-smoke: OK — trained an MLP on the Spark's GPU and the loss went down
+```
+
+Monotone-ish decline with the small upticks you would expect from freshly sampled
+batches (1400→1500, 1800→1900), a ~4.9× reduction overall, and 440 MB peak on a
+122 GiB unified-memory device. The program asserts `lastLoss < firstLoss` and
+exits non-zero otherwise, so "it exited 0" and "it trained" are the same claim
+here rather than two different ones.
+
+### 8.5 The default build still does not depend on MLX
+
+Re-verified on this branch after every change in this section:
+
+```
+$ export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
+$ swift build                     # Build complete! (9.75s)
+$ swift test                      # Test run with 485 tests in 2 suites passed after 12.758 seconds.
+$ swift package show-dependencies | grep -ci mlx    # 0
+```
+
+The `MUJOCO_RL_DEMO=1` gate holds, and `Deploy/mlx-cuda-spark` remains invisible
+to the root package.
+
+### 8.6 What remains
+
+- **MuJoCo on arm64 Linux** — the only thing between here and
+  `go2-locomotion-demo --learn`, and explicitly a different question from the one
+  this spike asked. §7.2 stands unchanged: the likely path is the aarch64
+  `mujoco` manylinux wheel, and the blocker is that `Scripts/install-mujoco.sh`
+  is raw shell with no Stagefile expression (§5.6). Not attempted here.
+- **Land wendylabsinc/mlx-swift#3.** The whole Spark path depends on that branch.
+  It is also worth taking upstream to ml-explore — their CI builds with CMake, so
+  the SwiftPM `encuda` path has no coverage at all (§5.1) and this deadlock was
+  invisible to them.
+- **Build time.** 8m21s here was a warm BuildKit cache; a cold build is ~12–20
+  minutes dominated by transpiling mlx's 96 `.cu` files. §7.3's suggestion of a
+  prebuilt pushed builder base image is the fix if iteration speed starts to
+  matter.
+- **`sm_121` in wendy's CUDA profile table** (§5.5) is still absent. It did not
+  block anything here, because a Swift build needs headers and `nvcc` from the
+  base image rather than pip wheels — it would only help Python workloads.
+- The app was left **stopped** on `spark-3011.local`. Its restart policy relaunches
+  it on start, so it trains in a loop until stopped; `wendy device apps stop
+  sh.wendy.mlx-cuda-smoke` is how it was quieted.

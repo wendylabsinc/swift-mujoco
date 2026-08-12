@@ -24,35 +24,34 @@ import PackageDescription
 //
 // Hence: the smallest possible package that depends on nothing but mlx-swift.
 //
-// Dependency source. By default the *remote* package at the same version the
-// root package used to pin, because that is what a container build can reach —
-// the local fork at ../../../mlx-swift is outside the build context. Point
-// MLX_SWIFT_PATH at a checkout to build against the fork locally instead:
+// Dependency source. By default the *remote* fork, because that is what a
+// container build can reach — the local checkout at ../../../mlx-swift is
+// outside the build context. Point MLX_SWIFT_PATH at a checkout to build
+// against it locally instead:
 //
 //     MLX_SWIFT_PATH=../../../mlx-swift swift build
 //
-// 0.31.6 is not an arbitrary pin: it is the first tag that contains
-// ml-explore/mlx-swift#413, the PR that added the SwiftPM CUDA build (the
-// `Plugins/CudaBuild` plugin and the `SPM_CUDA` arm of mlx-swift's manifest).
-// An older tag would have no CUDA support to test.
+// Why a branch of the fork, and not the upstream `exact: "0.31.6"` this used to
+// pin. 0.31.6 is the first tag containing ml-explore/mlx-swift#413, the PR that
+// added the SwiftPM CUDA build (`Plugins/CudaBuild` and the `SPM_CUDA` arm of
+// mlx-swift's manifest), so it is the oldest tag with any CUDA support at all —
+// but it also carries the `encuda` deadlock that stopped this spike the first
+// time round: `encuda` finished transpiling and then never exited, because it
+// polled `Process.isRunning` in a sleep loop that never terminated on aarch64
+// Linux while its `nvcc` child sat unreaped as a zombie.
 //
-// KNOWN FLAKE, if this build appears to stall for many minutes at 0% CPU:
-// mlx-swift's `encuda` CUDA transpiler intermittently deadlocks. It finishes
-// its work — the .cpp output is written in full — and then never exits: its
-// `nvcc` child becomes a zombie that is never reaped, and encuda sits in a
-// sleep loop holding the write ends of the pipes it is reading, so the read
-// never sees EOF. Verified not to be file-specific or configuration-specific:
-// the file it stalled on (mlx/backend/cuda/conv/gemm_conv.cu) transpiles in
-// 2-3s when encuda is invoked on it directly, with both debug- and
-// release-built encuda. It appears to be a race that shows up under the high
-// job counts SwiftPM uses when it sees all the host's cores; a `--jobs 2`
-// build of the same tree completed all 96 .cu files. See
-// docs/mlx-cuda-spark-spike.md §4.
+// `fix/encuda-waitpid-deadlock` (wendylabsinc/mlx-swift#3) is that tree plus the
+// fix — `waitpid` in place of the polling loop. Pinning the branch here is the
+// whole point: the *container* build is where the deadlock reproduced, and a
+// remote pin is the only way the fix reaches it, since the build context cannot
+// see the local checkout. See docs/mlx-cuda-spark-spike.md §4.4 and §8.
 let mlxSwift: Package.Dependency =
     if let path = ProcessInfo.processInfo.environment["MLX_SWIFT_PATH"] {
         .package(path: path)
     } else {
-        .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.31.6")
+        .package(
+            url: "https://github.com/wendylabsinc/mlx-swift",
+            branch: "fix/encuda-waitpid-deadlock")
     }
 
 let package = Package(
@@ -65,7 +64,14 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "mlx-cuda-smoke",
-            dependencies: [.product(name: "MLX", package: "mlx-swift")],
+            dependencies: [
+                .product(name: "MLX", package: "mlx-swift"),
+                // For the training phase: layers and Adam. MLXRandom is not
+                // listed — it is a deprecated shim, and `MLXRandom.seed`/
+                // `MLXRandom.normal` come from `import MLX` now.
+                .product(name: "MLXNN", package: "mlx-swift"),
+                .product(name: "MLXOptimizers", package: "mlx-swift"),
+            ],
             path: "Sources/mlx-cuda-smoke"
         )
     ]
