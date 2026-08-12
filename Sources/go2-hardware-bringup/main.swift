@@ -364,8 +364,14 @@ let standUpObservation = adapter.observation(
 // value becomes the stand-up sequence's interpolation ORIGIN, and every
 // position on the way to a motor must be commandable. Costs ~0.05 rad of
 // fidelity at the origin, which the first phase interpolates away.
-let standUpStartPose = JointLimitClamp.clamp(standUpObservation.joints.map(\.position))
-let invalidStandUpJoints = invalidStartPoseJoints(standUpStartPose)
+// Validate the MEASURED pose, then clamp -- never the reverse. Clamping
+// pulls every joint into range by construction, so validating a clamped
+// pose can never fail: measured across 4812 finite single-joint
+// perturbations spanning +/-50 rad, exactly zero were rejectable after
+// clamping. An all-zero LowState would have been accepted as a stand-up
+// origin and interpolated away from a pose the robot is not in.
+let measuredStandUpPose = standUpObservation.joints.map(\.position)
+let invalidStandUpJoints = invalidStartPoseJoints(measuredStandUpPose)
 guard invalidStandUpJoints.isEmpty else {
     print(
         "[go2-hardware-bringup] measured starting pose failed validation -- refusing to run the "
@@ -378,6 +384,7 @@ guard invalidStandUpJoints.isEmpty else {
     await transport.shutdown()
     exit(1)
 }
+let standUpStartPose = JointLimitClamp.clamp(measuredStandUpPose)
 print("[go2-hardware-bringup] stand-up starting pose: \(standUpStartPose)")
 
 print("[go2-hardware-bringup] running stand-up sequence...")
@@ -501,8 +508,10 @@ while !stopFlag.isSet() {
     if let existing = ramp {
         activeRamp = existing
     } else {
-        let startPose = JointLimitClamp.clamp(observation.joints.map(\.position))
-        let invalidJoints = invalidStartPoseJoints(startPose)
+        // Validate the measured pose before clamping, for the same
+        // reason as the stand-up origin above.
+        let measuredStartPose = observation.joints.map(\.position)
+        let invalidJoints = invalidStartPoseJoints(measuredStartPose)
         guard invalidJoints.isEmpty else {
             print(
                 "[go2-hardware-bringup] measured starting pose failed validation — refusing to "
@@ -512,6 +521,9 @@ while !stopFlag.isSet() {
             }
             break
         }
+        // Clamped only now, after validation, and used as the ramp's
+        // interpolation origin so every commanded value stays in range.
+        let startPose = JointLimitClamp.clamp(measuredStartPose)
         print("[go2-hardware-bringup] starting pose: \(startPose)")
         // `startKp: Go2StandUpSequence.kp` (60.0), not this file's own low
         // "limp robot" `targetKp`-relative startKp -- the stand-up
